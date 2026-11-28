@@ -41,6 +41,12 @@ impl From<toml::de::Error> for Error {
     }
 }
 
+impl From<serde_yaml::Error> for Error {
+    fn from(e: serde_yaml::Error) -> Self {
+        Error::Config(e.to_string())
+    }
+}
+
 impl From<regex::Error> for Error {
     fn from(e: regex::Error) -> Self {
         Error::Config(format!("invalid regex: {e}"))

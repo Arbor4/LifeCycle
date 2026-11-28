@@ -35,6 +35,7 @@
   --amb-soft: rgba(255, 178, 36, 0.14);
   --red-soft: rgba(255, 93, 85, 0.13);
   --blu-soft: rgba(77, 163, 255, 0.14);
+  --cyn-soft: rgba(57, 198, 224, 0.14);
   --vio-soft: rgba(177, 140, 255, 0.15);
 
   --log-error: #ff8a80;
@@ -42,9 +43,9 @@
   --log-info: #b9c6d4;
   --idle-dot: #3a4656;
 
-  --aurora-a: rgba(77, 163, 255, 0.07);
-  --aurora-b: rgba(49, 212, 159, 0.06);
-  --grid: rgba(255, 255, 255, 0.014);
+  --aurora-a: rgba(77, 163, 255, 0.045);
+  --aurora-b: rgba(49, 212, 159, 0.035);
+  --grid: rgba(255, 255, 255, 0.01);
   --scrim: rgba(4, 8, 12, 0.66);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
   --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.35);
@@ -54,17 +55,17 @@
 /* ── 亮色 ─────────────────────────────────────────────────── */
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg0: #f4f7fb;
+  --bg0: #f1f5f9;
   --bg1: #ffffff;
   --bg2: #eef3f9;
   --bg3: #e2eaf4;
-  --well: #f7f9fc;
-  --line: #dbe3ee;
+  --well: #f8fafc;
+  --line: #dde5ef;
   --line2: #c6d2e1;
   --line3: #a9b9cd;
-  --txt: #16202c;
-  --mut: #5a6b80;
-  --dim: #8494a7;
+  --txt: #0f172a;
+  --mut: #475569;
+  --dim: #7c8ba1;
 
   --grn: #0f9d63;
   --amb: #b8730a;
@@ -84,6 +85,7 @@
   --amb-soft: rgba(184, 115, 10, 0.13);
   --red-soft: rgba(217, 58, 52, 0.1);
   --blu-soft: rgba(31, 111, 235, 0.1);
+  --cyn-soft: rgba(14, 139, 168, 0.12);
   --vio-soft: rgba(124, 77, 219, 0.11);
 
   --log-error: #c62828;
@@ -91,12 +93,12 @@
   --log-info: #33404d;
   --idle-dot: #b6c2d1;
 
-  --aurora-a: rgba(31, 111, 235, 0.07);
-  --aurora-b: rgba(15, 157, 99, 0.07);
-  --grid: rgba(22, 32, 44, 0.022);
+  --aurora-a: rgba(31, 111, 235, 0.045);
+  --aurora-b: rgba(15, 157, 99, 0.04);
+  --grid: rgba(22, 32, 44, 0.014);
   --scrim: rgba(24, 34, 46, 0.34);
-  --shadow: 0 10px 30px rgba(24, 40, 62, 0.14);
-  --shadow-sm: 0 2px 8px rgba(24, 40, 62, 0.1);
+  --shadow: 0 10px 30px rgba(24, 40, 62, 0.12);
+  --shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.06);
   --sel: rgba(31, 111, 235, 0.22);
 }
 
@@ -334,29 +336,79 @@ html.theme-switching *::after {
 /* ── 输入 ─────────────────────────────────────────────────── */
 /* 置于 components 层：Tailwind utilities（pl-7、text-xs、bg-…）可正常覆盖，
    避免非分层 CSS 永远压过工具类导致图标与文字重叠等布局问题 */
-@layer components {
-  .input {
-    background: var(--well);
-    border: 1px solid var(--line2);
-    border-radius: 8px;
-    padding: 6px 10px;
-    color: var(--txt);
-    font-size: 13px;
-    outline: none;
-    transition:
-      border-color 0.15s,
-      box-shadow 0.15s;
-  }
-  .input:focus {
-    border-color: var(--blu);
-    box-shadow: 0 0 0 3px var(--blu-soft);
-  }
-  .input::placeholder {
-    color: var(--dim);
-  }
-  select.input {
-    cursor: pointer;
-  }
+.input {
+  background: var(--well);
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: var(--txt);
+  font-size: 13px;
+  outline: none;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.input:focus {
+  border-color: var(--blu);
+  box-shadow: 0 0 0 3px var(--blu-soft);
+}
+.input::placeholder {
+  color: var(--dim);
+}
+select.input {
+  cursor: pointer;
+}
+
+/* ── 主体聚焦卡片与微调按钮 ────────────────────────────────── */
+.stage-card {
+  background: var(--bg1);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+.btn-soft-grn {
+  background: var(--grn-soft);
+  border-color: color-mix(in oklab, var(--grn) 28%, transparent);
+  color: var(--grn);
+  font-weight: 600;
+}
+.btn-soft-grn:hover {
+  background: var(--acc-grn);
+  border-color: var(--acc-grn);
+  color: #fff;
+}
+.btn-soft-red {
+  background: var(--red-soft);
+  border-color: color-mix(in oklab, var(--red) 28%, transparent);
+  color: var(--red);
+  font-weight: 600;
+}
+.btn-soft-red:hover {
+  background: var(--acc-red);
+  border-color: var(--acc-red);
+  color: #fff;
+}
+.btn-soft-amb {
+  background: var(--amb-soft);
+  border-color: color-mix(in oklab, var(--amb) 28%, transparent);
+  color: var(--amb);
+  font-weight: 600;
+}
+.btn-soft-amb:hover {
+  background: var(--acc-amb);
+  border-color: var(--acc-amb);
+  color: #fff;
+}
+.btn-soft-blu {
+  background: var(--blu-soft);
+  border-color: color-mix(in oklab, var(--blu) 28%, transparent);
+  color: var(--blu);
+  font-weight: 600;
+}
+.btn-soft-blu:hover {
+  background: var(--acc-blu);
+  border-color: var(--acc-blu);
+  color: #fff;
 }
 .field-label {
   display: block;

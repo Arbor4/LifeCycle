@@ -31,11 +31,13 @@ pub struct ProfileStatus {
     pub stop_command: Option<String>,
     pub restart_command: Option<String>,
     pub workdir: Option<String>,
+    pub output_dir: Option<String>,
     pub port: Option<u16>,
     pub compile_quick: Option<String>,
     pub compile_partial: Option<String>,
     pub compile_full: Option<String>,
     pub compile_package: Option<String>,
+    pub actions: std::collections::BTreeMap<String, crate::config::ActionConfig>,
     pub last_build: Option<BuildSummary>,
 }
 
@@ -96,6 +98,148 @@ impl Engine {
 
     pub fn config_path(&self) -> &Path {
         &self.config_path
+    }
+
+    /// Resolve the best config file path for a specific profile (for "Open Config File").
+    pub fn profile_config_path(&self, profile: &str) -> PathBuf {
+        if crate::yaml_config::is_yaml_project(&self.config_path) {
+            if let Ok(cfg) = self.config.profile(profile) {
+                let (svc, env) = parse_service_and_env(
+                    profile,
+                    cfg.service.as_deref(),
+                    cfg.env_name.as_deref(),
+                );
+                let svc_dir = crate::yaml_config::lifecycle_dir(&self.config_path)
+                    .join("services")
+                    .join(&svc);
+                for candidate in [
+                    svc_dir.join(format!("service-{env}.yaml")),
+                    svc_dir.join(format!("service-{env}.yml")),
+                    svc_dir.join("service.yaml"),
+                    svc_dir.join("service.yml"),
+                ] {
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        self.config_path.clone()
+    }
+
+    /// Resolve the packaged artifact / installer folder for a profile (for "Open Output Folder").
+    pub fn resolve_output_dir(&self, profile: &str) -> Result<PathBuf> {
+        let profile_cfg = self.config.profile(profile)?;
+        let workdir = self.paths.workdir(profile_cfg);
+
+        if let Some(custom) = &profile_cfg.output_dir {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                let p = Path::new(trimmed);
+                if p.is_absolute() && p.exists() {
+                    return Ok(p.to_path_buf());
+                }
+                let from_root = self.paths.root.join(p);
+                if from_root.exists() {
+                    return Ok(from_root);
+                }
+                let from_work = workdir.join(p);
+                if from_work.exists() {
+                    return Ok(from_work);
+                }
+                // Return configured path even if not yet created so caller can report or open parent
+                if let Some(parent) = from_root.parent() {
+                    if parent.exists() {
+                        return Ok(parent.to_path_buf());
+                    }
+                }
+                return Ok(from_root);
+            }
+        }
+
+        // Auto-probe common build/installer output folders
+        for base in [&workdir, &self.paths.root] {
+            for rel in [
+                "target/release/bundle/dmg",
+                "target/release/bundle/macos",
+                "target/release/bundle",
+                "target/release",
+                "dist",
+                "target",
+                "build/libs",
+                "build",
+                "out",
+            ] {
+                let cand = base.join(rel);
+                if cand.is_dir() {
+                    return Ok(cand);
+                }
+            }
+        }
+
+        Ok(workdir)
+    }
+
+    /// Run a custom named action configured under `actions.<name>` using the same compile pipeline.
+    pub fn action_begin(
+        &mut self,
+        profile: &str,
+        action: &str,
+        cancel: Arc<Notify>,
+    ) -> Result<CompileRun> {
+        let profile_cfg = self.config.profile(profile)?.clone();
+        let act_cfg = profile_cfg.actions.get(action).ok_or_else(|| {
+            Error::NotFound(format!(
+                "action '{action}' not configured for profile '{profile}'"
+            ))
+        })?;
+        let command = act_cfg.command.clone();
+        if command.trim().is_empty() {
+            return Err(Error::Config(format!("action '{action}' has an empty command")));
+        }
+        if self.compiling.contains_key(profile) {
+            return Err(Error::Busy(format!("profile '{profile}' is already compiling")));
+        }
+        let lock = compile::acquire_lock(&self.paths.root.join(".lifecycle"), profile)?;
+
+        let spawned = compile::spawn_compile(
+            &command,
+            &self.paths.workdir(&profile_cfg),
+            &profile_cfg.env,
+        );
+        let (child, pid) = match spawned {
+            Ok(v) => v,
+            Err(e) => {
+                compile::release_lock(&lock);
+                return Err(e);
+            }
+        };
+        self.compiling.insert(
+            profile.into(),
+            CompileControl {
+                pid,
+                cancel: cancel.clone(),
+            },
+        );
+
+        let build_log = self.paths.log_file(profile, "build");
+        if let Ok(mut f) = crate::logs::ensure_log_file(&build_log) {
+            use std::io::Write;
+            let _ = writeln!(f, "[lifecycle] action:{action} {profile}: {command}");
+        }
+        Ok(CompileRun {
+            profile: profile.into(),
+            kind: CompileKind::Full,
+            parser: act_cfg.parser.clone(),
+            timeout_ms: act_cfg.timeout_ms,
+            child: Some(child),
+            pid,
+            lock,
+            cancel,
+            started: Instant::now(),
+            build_log,
+            stop_timeout_ms: self.config.process.stop_timeout_ms,
+        })
     }
 
     pub fn log_len(&self, profile: &str, source: &str) -> Result<u64> {
@@ -607,6 +751,8 @@ fn status_from(
     let stop_command = cfg.stop.as_ref().and_then(|s| s.command.clone());
     let restart_command = cfg.restart.as_ref().and_then(|r| r.command.clone());
     let workdir = Some(cfg.workdir.clone());
+    let output_dir = cfg.output_dir.clone();
+    let actions = cfg.actions.clone();
     let port = cfg.start.ready_port;
     let base_command = Some(cfg.start.command.clone());
 
@@ -623,11 +769,13 @@ fn status_from(
             stop_command,
             restart_command,
             workdir,
+            output_dir,
             port,
             compile_quick,
             compile_partial,
             compile_full,
             compile_package,
+            actions,
             last_build,
         },
         Some(r) => {
@@ -645,11 +793,13 @@ fn status_from(
                 stop_command,
                 restart_command,
                 workdir,
+                output_dir,
                 port,
                 compile_quick,
                 compile_partial,
                 compile_full,
                 compile_package,
+                actions,
                 last_build,
             }
         }

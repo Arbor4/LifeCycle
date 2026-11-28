@@ -49,7 +49,7 @@ pub struct Workspace {
     console: bool,
     from_registry: Mutex<HashSet<String>>,
     registry_errors: Mutex<HashSet<PathBuf>>,
-    mtimes: Mutex<HashMap<PathBuf, std::time::SystemTime>>,
+    mtimes: Mutex<HashMap<PathBuf, (u64, std::time::SystemTime)>>,
 }
 
 fn home() -> PathBuf {
@@ -246,14 +246,14 @@ impl Workspace {
         for (name, engine) in self.snapshot() {
             let Ok(mut guard) = engine.try_lock() else { continue };
             let path = guard.config_path().to_path_buf();
-            let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+            let Some(fp) = crate::yaml_config::config_fingerprint(&path) else {
                 continue;
             };
-            if self.mtimes.lock().unwrap().get(&path) == Some(&mtime) {
+            if self.mtimes.lock().unwrap().get(&path) == Some(&fp) {
                 continue;
             }
             if guard.reload_config().is_ok() {
-                self.mtimes.lock().unwrap().insert(path, mtime);
+                self.mtimes.lock().unwrap().insert(path, fp);
                 self.forget_hub(&name);
                 changed = true;
             }
@@ -357,18 +357,19 @@ pub async fn watch_external(ws: Arc<Workspace>) {
     }
 }
 
-/// Discover lifecycle.toml files up to two levels under a directory.
+/// Discover `.lifecycle/project.yaml` or legacy `lifecycle.toml` up to two levels under a directory.
 pub fn scan_projects(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let direct = dir.join("lifecycle.toml");
-    if direct.is_file() {
-        found.push(direct);
+    if let Some(p) = crate::yaml_config::resolve_project_config(dir) {
+        found.push(p);
     }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
-            let candidate = entry.path().join("lifecycle.toml");
-            if candidate.is_file() {
-                found.push(candidate);
+            let sub = entry.path();
+            if sub.is_dir() {
+                if let Some(p) = crate::yaml_config::resolve_project_config(&sub) {
+                    found.push(p);
+                }
             }
         }
     }

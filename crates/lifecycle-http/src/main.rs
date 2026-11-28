@@ -32,8 +32,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(dir) = cli.scan {
         configs.extend(scan_projects(&dir));
     }
-    if configs.is_empty() && PathBuf::from("lifecycle.toml").is_file() {
-        configs.push(PathBuf::from("lifecycle.toml"));
+    if configs.is_empty() {
+        if let Some(p) = lifecycle_core::yaml_config::resolve_project_config(std::path::Path::new(".")) {
+            configs.push(p);
+        }
     }
     let ws = Arc::new(Workspace::load_console(&configs)?);
     lifecycle_http::serve(ws, cli.port).await

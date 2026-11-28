@@ -9,6 +9,7 @@ pub mod logs;
 pub mod process;
 pub mod registry;
 pub mod workspace;
+pub mod yaml_config;
 
 pub use config::Config;
 pub use engine::Engine;

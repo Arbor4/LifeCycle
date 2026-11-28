@@ -16,6 +16,7 @@ const FORM_KEYS = [
   "compile_full",
   "compile_package",
   "workdir",
+  "output_dir",
   "ready_port",
 ];
 
@@ -31,6 +32,7 @@ function seedForm(c) {
     compile_full: c?.compile_full || "",
     compile_package: c?.compile_package || "",
     workdir: c?.workdir || "",
+    output_dir: c?.output_dir || "",
     ready_port: c?.port ? String(c.port) : "",
   };
 }
@@ -38,11 +40,12 @@ function seedForm(c) {
 function configSig(c) {
   return JSON.stringify([
     c?.service,
+    c?.actions,
     ...FORM_KEYS.map((k) => (k === "ready_port" ? c?.port : c?.[k === "start_command" ? "command" : k])),
   ]);
 }
 
-export default function ConfigPanel({ project, profile, current, onRefresh }) {
+export default function ConfigPanel({ project, profile, current, onRefresh, onRunAction, onOpenOutput }) {
   const { t } = useI18n();
   const [cfg, setCfg] = useState(null);
   const [err, setErr] = useState(null);
@@ -51,7 +54,13 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
   const [form, setForm] = useState(seedForm(null));
   const [savingForm, setSavingForm] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [showRaw, setShowRaw] = useState(false);
+  const [showRaw, setShowRaw] = useState(true);
+  const [activeFile, setActiveFile] = useState(null);
+  const [migrating, setMigrating] = useState(false);
+  const [addingEnv, setAddingEnv] = useState(false);
+  const [newEnvFile, setNewEnvFile] = useState("");
+  const [newAction, setNewAction] = useState({ name: "", group: "Lifecycle", label: "", command: "" });
+  const [savingAction, setSavingAction] = useState(false);
   const [rawEdit, setRawEdit] = useState(false);
   const [rawDraft, setRawDraft] = useState("");
   const [rawSaving, setRawSaving] = useState(false);
@@ -104,10 +113,28 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, profile]);
 
-  async function loadConfig() {
+  async function loadConfig(fileRel = null) {
     try {
-      const c = await api(`/api/projects/${encodeURIComponent(project)}/config`);
+      const qs = fileRel ? `?file=${encodeURIComponent(fileRel)}` : "";
+      const c = await api(`/api/projects/${encodeURIComponent(project)}/config${qs}`);
+      if (!fileRel && c.format === "yaml" && Array.isArray(c.files)) {
+        const svc = current?.service;
+        const env = current?.env_name;
+        const preferred =
+          (svc && env && c.files.find((f) => f.service === svc && f.env === env)) ||
+          (svc && c.files.find((f) => f.service === svc && f.kind === "base"));
+        if (preferred && preferred.rel !== c.file) {
+          const c2 = await api(
+            `/api/projects/${encodeURIComponent(project)}/config?file=${encodeURIComponent(preferred.rel)}`
+          );
+          setCfg(c2);
+          setActiveFile(c2.file);
+          setErr(null);
+          return;
+        }
+      }
       setCfg(c);
+      setActiveFile(c.file ?? null);
       setErr(null);
     } catch (e) {
       setErr(e.message);
@@ -115,9 +142,54 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
   }
 
   useEffect(() => {
+    setRawEdit(false);
+    setRawErr(null);
     loadConfig();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project]);
+  }, [project, profile]);
+
+  async function selectFile(rel) {
+    setRawEdit(false);
+    setRawErr(null);
+    await loadConfig(rel);
+  }
+
+  async function handleMigrate() {
+    if (migrating) return;
+    setMigrating(true);
+    try {
+      await api(`/api/projects/${encodeURIComponent(project)}/migrate`, { method: "POST" });
+      pushToast(t("已迁移至 .lifecycle/ YAML 多环境配置（旧文件已备份为 lifecycle.toml.bak）"), { kind: "success" });
+      await onRefresh();
+      await loadConfig();
+    } catch (e) {
+      pushToast(e.message, { kind: "error" });
+    } finally {
+      setMigrating(false);
+    }
+  }
+
+  async function handleCreateEnvFile(e) {
+    e?.preventDefault();
+    const envName = newEnvFile.trim().replace(/[^a-zA-Z0-9._-]/g, "");
+    const svc = current?.service || current?.profile;
+    if (!envName || !svc) return;
+    const rel = `services/${svc}/service-${envName}.yaml`;
+    const starter = `# ${svc} - ${envName} 环境差异配置（继承 service.yaml）\nenv:\n  APP_ENV: ${envName}\n`;
+    try {
+      await api(`/api/projects/${encodeURIComponent(project)}/config`, {
+        method: "PUT",
+        body: JSON.stringify({ file: rel, content: starter }),
+      });
+      setAddingEnv(false);
+      setNewEnvFile("");
+      pushToast(t("已创建环境配置 {rel}", { rel }), { kind: "success" });
+      await onRefresh();
+      await loadConfig(rel);
+    } catch (err2) {
+      pushToast(err2.message, { kind: "error" });
+    }
+  }
 
   async function syncFromConfig() {
     if (syncing) return;
@@ -127,7 +199,7 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
       const data = await onRefresh();
       const fresh = data?.find((p) => p.project === project)?.profiles.find((p) => p.profile === profile);
       applySeed(fresh ?? current);
-      await loadConfig();
+      await loadConfig(activeFile);
       setRawEdit(false);
       setRawErr(null);
       pushToast(t("已与配置文件同步"), { kind: "success", duration: 2000 });
@@ -152,11 +224,11 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
     try {
       await api(`/api/projects/${encodeURIComponent(project)}/config`, {
         method: "PUT",
-        body: JSON.stringify({ content: rawDraft }),
+        body: JSON.stringify({ file: activeFile || cfg.file, content: rawDraft }),
       });
       pushToast(t("配置原文已保存并热加载"), { kind: "success" });
       setRawEdit(false);
-      await loadConfig();
+      await loadConfig(activeFile || cfg.file);
       const data = await onRefresh();
       const fresh = data?.find((p) => p.project === project)?.profiles.find((p) => p.profile === profile);
       if (fresh) applySeed(fresh);
@@ -197,6 +269,7 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
             compile_full: form.compile_full.trim(),
             compile_package: form.compile_package.trim(),
             workdir: form.workdir.trim(),
+            output_dir: form.output_dir.trim(),
             ready_port: form.ready_port ? Number(form.ready_port) : 0,
           }),
         });
@@ -217,6 +290,60 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
       pushToast(e.message, { kind: "error" });
     } finally {
       setSavingForm(false);
+    }
+  }
+
+  async function handleAddAction(e) {
+    e?.preventDefault();
+    const key = newAction.name.trim();
+    const cmd = newAction.command.trim();
+    const targetProfile = profile || current?.profile;
+    if (!key || !cmd || !targetProfile || savingAction) return;
+    setSavingAction(true);
+    try {
+      await api(`/api/projects/${encodeURIComponent(project)}/profiles/${encodeURIComponent(targetProfile)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          actions: {
+            [key]: {
+              command: cmd,
+              label: newAction.label.trim() || null,
+              group: newAction.group.trim() || null,
+            },
+          },
+        }),
+      });
+      setNewAction({ name: "", group: newAction.group || "Lifecycle", label: "", command: "" });
+      pushToast(t("已添加任务「{name}」", { name: key }), { kind: "success" });
+      await onRefresh();
+      await loadConfig(activeFile);
+    } catch (err2) {
+      pushToast(err2.message, { kind: "error" });
+    } finally {
+      setSavingAction(false);
+    }
+  }
+
+  async function handleRemoveAction(actionKey) {
+    const targetProfile = profile || current?.profile;
+    if (!targetProfile || savingAction) return;
+    setSavingAction(true);
+    try {
+      await api(`/api/projects/${encodeURIComponent(project)}/profiles/${encodeURIComponent(targetProfile)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          actions: {
+            [actionKey]: { command: "" },
+          },
+        }),
+      });
+      pushToast(t("已移除任务「{name}」", { name: actionKey }), { kind: "success" });
+      await onRefresh();
+      await loadConfig(activeFile);
+    } catch (err2) {
+      pushToast(err2.message, { kind: "error" });
+    } finally {
+      setSavingAction(false);
     }
   }
 
@@ -438,10 +565,131 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
                 placeholder="5173 / 8080"
               />
             </label>
+
+            <div className="md:col-span-2">
+              <span className="field-label flex items-center gap-1.5">
+                <Icon name="folder" size={12} className="text-[var(--amb)]" />
+                {t("打包产物 / 安装包目录（output_dir，留空则自动探测 target/dist/bundle）")}
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  className={`${inputCls} min-w-0 flex-1`}
+                  value={form.output_dir}
+                  onChange={(e) => updateField("output_dir", e.target.value)}
+                  placeholder="target/release/bundle/dmg"
+                />
+                {onOpenOutput && (
+                  <button
+                    type="button"
+                    className="btn btn-sm h-9 flex-none"
+                    onClick={onOpenOutput}
+                    title={t("在文件管理器中打开产物目录")}
+                  >
+                    <Icon name="folder" size={13} className="text-[var(--amb)]" />
+                    <span>{t("打开目录")}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </form>
           <p className="mt-2.5 text-[11px] leading-4 text-[var(--dim)]">
-            {t("可选字段清空后保存即从 lifecycle.toml 删除对应配置；「从配置文件同步」可放弃编辑并载入磁盘最新值。")}
+            {t("可选字段清空后保存即删除对应配置；「从配置文件同步」可放弃编辑并载入磁盘最新值。")}
           </p>
+        </div>
+      )}
+
+      {/* 可扩展构建 / 生命周期 / 插件任务列表（无数量上限，AI 与手动均可配置） */}
+      {current && (
+        <div className="rounded-xl border border-[var(--line)] bg-[var(--bg1)] p-4 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2.5">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--txt)]">
+                <Icon name="terminal" size={14} className="text-[var(--vio)]" />
+                <span>{t("自定义构建 / 生命周期任务 (actions)")}</span>
+                <span className="mono rounded-full bg-[var(--bg2)] px-2 py-px text-[11px] text-[var(--mut)]">
+                  {Object.keys(current.actions ?? {}).length}
+                </span>
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--dim)]">
+                {t("无数量限制，适合 Maven Lifecycle/Plugins（clean/test/verify/install/deploy）、Cargo 或 npm 脚本，AI 可通过 MCP 自动批量配置。")}
+              </p>
+            </div>
+          </div>
+
+          {Object.keys(current.actions ?? {}).length > 0 && (
+            <div className="mb-3 space-y-1.5">
+              {Object.entries(current.actions).map(([key, act]) => (
+                <div
+                  key={key}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--well)] px-3 py-2 text-xs"
+                >
+                  <span className="rounded bg-[var(--vio-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--vio)]">
+                    {act.group || "Lifecycle"}
+                  </span>
+                  <span className="font-semibold text-[var(--txt)]">{act.label || key}</span>
+                  <span className="mono text-[11px] text-[var(--dim)]">({key})</span>
+                  <span className="mono min-w-0 flex-1 truncate text-[11px] text-[var(--mut)]" title={act.command}>
+                    $ {act.command}
+                  </span>
+                  {onRunAction && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-soft-blu h-6 px-2!"
+                      onClick={() => onRunAction(key)}
+                      title={t("立即执行该任务")}
+                    >
+                      <Icon name="play" size={10} />
+                      <span>{t("运行")}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost h-6 w-6 justify-center p-0! text-[var(--dim)] hover:text-[var(--red)]"
+                    disabled={savingAction}
+                    onClick={() => handleRemoveAction(key)}
+                    title={t("删除该任务")}
+                  >
+                    <Icon name="trash" size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <form onSubmit={handleAddAction} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+            <input
+              className="input mono h-8 text-xs sm:col-span-2"
+              placeholder="标识 (如 test)"
+              value={newAction.name}
+              onChange={(e) => setNewAction((a) => ({ ...a, name: e.target.value }))}
+            />
+            <input
+              className="input h-8 text-xs sm:col-span-2"
+              placeholder="分组 (Lifecycle)"
+              value={newAction.group}
+              onChange={(e) => setNewAction((a) => ({ ...a, group: e.target.value }))}
+            />
+            <input
+              className="input h-8 text-xs sm:col-span-2"
+              placeholder="名称 (可选)"
+              value={newAction.label}
+              onChange={(e) => setNewAction((a) => ({ ...a, label: e.target.value }))}
+            />
+            <input
+              className="input mono h-8 text-xs sm:col-span-4"
+              placeholder="命令 (如 mvn test / cargo test)"
+              value={newAction.command}
+              onChange={(e) => setNewAction((a) => ({ ...a, command: e.target.value }))}
+            />
+            <button
+              type="submit"
+              className="btn btn-sm btn-primary h-8 justify-center sm:col-span-2"
+              disabled={savingAction || !newAction.name.trim() || !newAction.command.trim()}
+            >
+              <Icon name="plus" size={12} />
+              <span>{t("添加任务")}</span>
+            </button>
+          </form>
         </div>
       )}
 
@@ -450,10 +698,24 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--line)] mb-3 text-xs">
             <div className="flex items-center gap-2 min-w-0">
               <Icon name="config" size={14} className="text-[var(--blu)] flex-none" />
-              <span className="font-semibold text-[var(--txt)] flex-none">{t("配置文件原文 (TOML)")}</span>
+              <span className="font-semibold text-[var(--txt)] flex-none">
+                {cfg.format === "yaml" ? t("配置文件原文 (YAML)") : t("配置文件原文 (TOML)")}
+              </span>
               <span className="mono text-[11px] text-[var(--dim)] truncate select-all">{cfg.path}</span>
             </div>
             <div className="flex items-center gap-1.5 flex-none">
+              {cfg.can_migrate && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-soft-blu flex items-center gap-1"
+                  disabled={migrating}
+                  onClick={handleMigrate}
+                  title={t("拆分为 .lifecycle/services/<服务>/service[-<环境>].yaml")}
+                >
+                  {migrating ? <span className="spinner" /> : <Icon name="sparkles" size={12} />}
+                  <span>{t("迁移至 YAML 目录")}</span>
+                </button>
+              )}
               {rawEdit && rawDraft !== cfg.content && (
                 <span className="rounded-full bg-[var(--amb-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--amb)]">
                   {t("未保存")}
@@ -475,7 +737,7 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
                     className="btn btn-sm btn-primary flex items-center gap-1.5"
                     disabled={rawSaving || rawDraft === cfg.content}
                     onClick={saveRaw}
-                    title={t("校验通过后整份写盘并热加载（Ctrl/⌘+S）")}
+                    title={t("校验通过后写盘并热加载（Ctrl/⌘+S）")}
                   >
                     {rawSaving ? <span className="spinner" /> : <Icon name="save" size={12} />}
                     {t("保存原文")}
@@ -485,7 +747,7 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
                 <button
                   className="btn btn-sm btn-ghost flex items-center gap-1.5"
                   onClick={startRawEdit}
-                  title={t("直接编辑 lifecycle.toml 全文")}
+                  title={t("直接编辑当前配置文件")}
                 >
                   <Icon name="edit" size={12} />
                   {t("编辑原文")}
@@ -522,6 +784,72 @@ export default function ConfigPanel({ project, profile, current, onRefresh }) {
               )}
             </div>
           </div>
+
+          {/* YAML 多文件切换条（当前服务基础配置 + 各环境覆盖 + project.yaml） */}
+          {cfg.format === "yaml" && Array.isArray(cfg.files) && (
+            <div className="mb-3 flex flex-wrap items-center gap-1.5">
+              {cfg.files
+                .filter((f) => f.kind === "project" || !current?.service || f.service === current.service)
+                .map((f) => {
+                  const isSel = (activeFile || cfg.file) === f.rel;
+                  const label =
+                    f.kind === "project"
+                      ? "project.yaml"
+                      : f.kind === "base"
+                        ? "service.yaml (基础)"
+                        : `service-${f.env}.yaml`;
+                  return (
+                    <button
+                      key={f.rel}
+                      type="button"
+                      onClick={() => selectFile(f.rel)}
+                      className={`mono rounded-lg border px-2.5 py-1 text-xs transition-all ${
+                        isSel
+                          ? "border-[var(--blu)] bg-[var(--blu-soft)] font-semibold text-[var(--blu)]"
+                          : "border-[var(--line)] bg-[var(--well)] text-[var(--mut)] hover:border-[var(--line3)] hover:text-[var(--txt)]"
+                      }`}
+                      title={f.path}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              {current?.service &&
+                (addingEnv ? (
+                  <form onSubmit={handleCreateEnvFile} className="inline-flex items-center gap-1">
+                    <input
+                      className="input mono h-7 w-28 px-2! py-0! text-xs"
+                      value={newEnvFile}
+                      onChange={(e) => setNewEnvFile(e.target.value)}
+                      placeholder="test / prod"
+                      autoFocus
+                    />
+                    <button type="submit" className="btn btn-sm btn-primary h-7 px-2!">
+                      {t("创建")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost h-7 px-1.5!"
+                      onClick={() => {
+                        setAddingEnv(false);
+                        setNewEnvFile("");
+                      }}
+                    >
+                      <Icon name="x" size={11} />
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className="rounded-lg border border-dashed border-[var(--line2)] px-2.5 py-1 text-xs text-[var(--mut)] transition-colors hover:border-[var(--blu)] hover:text-[var(--blu)]"
+                    onClick={() => setAddingEnv(true)}
+                    title={t("为当前服务新建环境覆盖文件（如 service-test.yaml / service-prod.yaml）")}
+                  >
+                    + {t("新建环境")}
+                  </button>
+                ))}
+            </div>
+          )}
 
           {rawErr && (
             <div className="mb-3 flex items-start gap-2 rounded-lg border border-[var(--red)] bg-[var(--red-soft)] px-3 py-2 text-xs text-[var(--red)]">

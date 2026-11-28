@@ -97,9 +97,9 @@ export default function GroupsView({ projects, onOpen }) {
   const totalRunning = groups.reduce((n, g) => n + runningCount(g), 0);
 
   return (
-    <div className="view flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--line)] bg-[var(--bg1)] px-2 py-1.5 sm:gap-3 sm:px-4 sm:py-3">
-        <h1 className="flex items-center gap-2 text-base font-semibold">
+    <div className="view flex h-full min-h-0 flex-col bg-[var(--bg0)]">
+      <div className="flex flex-wrap items-center gap-2 px-3 pt-3 pb-2.5 sm:px-5 sm:pt-4 sm:pb-3">
+        <h1 className="flex items-center gap-2 text-base font-bold tracking-tight sm:text-lg">
           <Icon name="group" size={16} className="text-[var(--vio)]" />
           {t("服务分组")}
         </h1>
@@ -108,24 +108,24 @@ export default function GroupsView({ projects, onOpen }) {
         </span>
         <span className="flex-1" />
         <button
-          className="btn btn-vio"
+          className="btn btn-vio h-8 px-3 text-xs font-semibold"
           onClick={() => {
             setEditing(null);
             setShowModal(true);
           }}
         >
-          <Icon name="plus" />
+          <Icon name="plus" size={14} />
           {t("新建分组")}
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2 sm:p-4">
-        <div className="grid grid-cols-1 gap-2 sm:gap-4 xl:grid-cols-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 sm:px-5">
+        <div className="grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2">
           {groups.map((g) => {
             const run = runningCount(g);
             const all = run === g.members.length && g.members.length > 0;
             return (
-              <div key={g.id} className="panel flex flex-col p-3 sm:p-4">
+              <div key={g.id} className="stage-card flex flex-col p-3.5 sm:p-4">
                 <div className="flex items-center gap-2">
                   <span
                     className="h-2.5 w-2.5 flex-none rounded-full"
@@ -185,17 +185,17 @@ export default function GroupsView({ projects, onOpen }) {
                   </div>
                 )}
 
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <button className="btn btn-sm btn-success" disabled={!!busy[g.id]} onClick={() => op(g, "start")}>
-                    {busy[g.id] === "start" ? <span className="spinner" /> : <Icon name="play" size={12} />}
+                <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-[var(--line)]/70 pt-3">
+                  <button className="btn btn-sm btn-soft-grn h-7" disabled={!!busy[g.id]} onClick={() => op(g, "start")}>
+                    {busy[g.id] === "start" ? <span className="spinner" /> : <Icon name="play" size={11} />}
                     {t("一键启动")}
                   </button>
-                  <button className="btn btn-sm btn-danger" disabled={!!busy[g.id]} onClick={() => op(g, "stop")}>
-                    {busy[g.id] === "stop" ? <span className="spinner" /> : <Icon name="stop" size={12} />}
+                  <button className="btn btn-sm btn-soft-red h-7" disabled={!!busy[g.id]} onClick={() => op(g, "stop")}>
+                    {busy[g.id] === "stop" ? <span className="spinner" /> : <Icon name="stop" size={11} />}
                     {t("一键停止")}
                   </button>
-                  <button className="btn btn-sm btn-warn" disabled={!!busy[g.id]} onClick={() => op(g, "restart")}>
-                    {busy[g.id] === "restart" ? <span className="spinner" /> : <Icon name="restart" size={12} />}
+                  <button className="btn btn-sm btn-ghost h-7 text-[var(--amb)]" disabled={!!busy[g.id]} onClick={() => op(g, "restart")}>
+                    {busy[g.id] === "restart" ? <span className="spinner" /> : <Icon name="restart" size={11} />}
                     {t("重启")}
                   </button>
                   <span className="flex-1" />

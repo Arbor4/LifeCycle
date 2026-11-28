@@ -75,15 +75,15 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
 
   const color = STATE_COLOR[status.state] ?? "var(--mut)";
   return (
-    <div className="min-w-[240px] flex-1">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <div className="flex min-w-0 max-w-full items-center gap-1.5">
-          <span className="text-lg font-bold text-[var(--txt)]">
+          <span className="truncate text-base font-bold tracking-tight text-[var(--txt)] sm:text-lg">
             {currentServiceName}
           </span>
           <button
             type="button"
-            className="text-[var(--dim)] hover:text-[var(--blu)] p-1 rounded hover:bg-[var(--bg2)] transition-colors"
+            className="rounded p-1 text-[var(--dim)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--blu)]"
             title={t("修改服务名称")}
             onClick={() => {
               setNewServiceName(currentServiceName);
@@ -92,11 +92,11 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
           >
             <Icon name="edit" size={12} />
           </button>
-          {/* 环境切换下拉框（支持快速切换 Dev / Test / Prod 环境） */}
+          {/* 环境切换下拉框 */}
           <div className="relative">
             <button
               type="button"
-              className="flex items-center gap-1 rounded bg-[var(--bg3)] border border-[var(--line)] px-2.5 py-0.5 text-xs text-[var(--txt)] mono font-semibold transition-all hover:border-[var(--blu)] hover:text-[var(--blu)] shadow-xs"
+              className="flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--bg1)] px-2 py-0.5 font-mono text-xs font-semibold text-[var(--txt)] shadow-xs transition-all hover:border-[var(--blu)] hover:text-[var(--blu)]"
               title={t("当前环境: {env}，点击切换或管理环境", { env: currentEnv })}
               onClick={() => setShowEnvDropdown((v) => !v)}
             >
@@ -131,7 +131,7 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
                         }
                       }}
                     >
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <span className={`dot dot-${p.state} flex-none`} />
                         <span className="truncate mono">{pEnv}</span>
                       </div>
@@ -168,20 +168,21 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
               </div>
             )}
           </div>
-          <span className="mono truncate text-xs text-[var(--dim)]" title={project}>
-            ({project})
+          <span className="mono hidden truncate rounded bg-[var(--bg2)] px-1.5 py-0.5 text-[11px] text-[var(--mut)] sm:inline" title={project}>
+            {project}
           </span>
         </div>
         <span
-          className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs"
-          style={{ borderColor: "var(--line2)", background: "var(--bg2)", color }}
+          className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium"
+          style={{ borderColor: "var(--line)", background: "var(--bg1)", color }}
         >
           <span className={`dot dot-${status.state}`} />
           {t(STATE_LABEL[status.state] ?? status.state)}
         </span>
       </div>
 
-      <div className="mt-1.5 hidden flex-wrap gap-x-5 gap-y-1 text-sm text-[var(--mut)] sm:flex">
+      {/* 单行紧凑元信息条（PID / 运行时长 / 端口 / 编译 / 命令） */}
+      <div className="mt-1 hidden flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-[var(--mut)] sm:flex">
         <span>
           PID <span className="mono text-[var(--txt)]">{status.pid ?? "—"}</span>
         </span>
@@ -196,44 +197,39 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
                 href={`http://localhost:${status.port}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mono text-[var(--blu)] hover:underline inline-flex items-center gap-1 font-semibold"
+                className="mono inline-flex items-center gap-1 font-semibold text-[var(--blu)] hover:underline"
                 title={t("在浏览器中打开 http://localhost:{port}", { port: status.port })}
               >
-                {status.port}
-                <Icon name="open" size={11} />
+                :{status.port}
+                <Icon name="open" size={10} />
               </a>
             ) : (
-              <span className="mono text-[var(--txt)]">{status.port}</span>
+              <span className="mono text-[var(--txt)]">:{status.port}</span>
             )
           ) : (
             <span className="mono text-[var(--txt)]">—</span>
           )}
         </span>
-        {status.last_build ? (
-          <span className="inline-flex items-center gap-1.5">
-            {t("最近编译")}
-            <span className="mono inline-flex items-center gap-1" style={{ color: status.last_build.success ? "var(--grn)" : "var(--red)" }}>
+        {status.last_build && (
+          <span className="inline-flex items-center gap-1">
+            <span className="mono inline-flex items-center gap-1 font-medium" style={{ color: status.last_build.success ? "var(--grn)" : "var(--red)" }}>
               <Icon name={status.last_build.success ? "check" : "x"} size={11} />
               {status.last_build.kind}
             </span>
-            <span className="text-[var(--dim)]">
-              {t("{ms}ms · {n} 错误", { ms: status.last_build.duration_ms, n: status.last_build.error_count })}
+            <span className="mono text-[11px] text-[var(--dim)]">
+              {status.last_build.duration_ms}ms
             </span>
           </span>
-        ) : (
-          <span>
-            {t("最近编译")} <span className="text-[var(--dim)]">—</span>
+        )}
+        {status.command && (
+          <span
+            className="mono hidden max-w-[320px] truncate rounded border border-[var(--line)] bg-[var(--bg1)]/80 px-1.5 py-px text-[11px] text-[var(--dim)] xl:inline-block"
+            title={status.command}
+          >
+            $ {status.command}
           </span>
         )}
       </div>
-
-      {status.command && (
-        <div className="mt-2 hidden flex-wrap items-center gap-2 text-xs md:flex">
-          <div className="mono truncate text-[var(--dim)] bg-[var(--bg2)]/60 border border-[var(--line)] rounded px-2 py-0.5 max-w-xl">
-            $ {status.command}
-          </div>
-        </div>
-      )}
 
       {/* 修改服务名称弹窗 */}
       {renaming && (

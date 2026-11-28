@@ -38,6 +38,7 @@ export default function App() {
   const [busy, setBusy] = useState({});
   const [message, setMessage] = useState(null);
   const [showPartial, setShowPartial] = useState(false);
+  const [showActionsMenu, setShowActionsMenu] = useState(false);
   const [showRegister, setShowRegister] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const isMobile = useMediaQuery("(max-width: 767px)");
@@ -228,11 +229,33 @@ export default function App() {
   const compileQuick = () => act("compile", () => post("/compile", { kind: "quick" }));
   const compileFull = () => act("compile", () => post("/compile", { kind: "full" }));
   const compilePackage = () => act("package", () => post("/compile", { kind: "package" }));
+  const runAction = (actionKey) => {
+    setShowActionsMenu(false);
+    act("compile", () => post(`/actions/${encodeURIComponent(actionKey)}`, {}));
+  };
   const compilePartial = (targets) => {
     setShowPartial(false);
     act("compile", () => post("/compile", { kind: "partial", targets }));
   };
   const cancelCompile = () => post("/compile/cancel").catch((e) => setMessage(e.message));
+
+  async function openOutputDir() {
+    try {
+      const r = await post("/open-output", {});
+      pushToast(t("已打开产物目录：{path}", { path: r.path ?? "" }), { kind: "success", duration: 2500 });
+    } catch (e) {
+      pushToast(e.message, { kind: "error" });
+    }
+  }
+
+  async function openConfigFile() {
+    try {
+      const r = await post("/open-config", {});
+      pushToast(t("已定位配置文件：{path}", { path: r.path ?? "" }), { kind: "success", duration: 2500 });
+    } catch (e) {
+      pushToast(e.message, { kind: "error" });
+    }
+  }
 
   async function reload() {
     try {
@@ -249,6 +272,18 @@ export default function App() {
     () => projects.find((p) => p.project === sel.project)?.profiles ?? [],
     [projects, sel.project]
   );
+
+  const groupedActions = useMemo(() => {
+    const map = current?.actions ?? {};
+    const groups = new Map();
+    for (const [name, cfg] of Object.entries(map)) {
+      const g = cfg.group?.trim() || "Lifecycle";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push({ name, ...cfg });
+    }
+    return Array.from(groups.entries());
+  }, [current?.actions]);
+  const actionCount = Object.keys(current?.actions ?? {}).length;
 
   // 全局快捷键监听（⌘K 打开命令面板，⌘R 重启，⌘B 快速编译）
   useEffect(() => {
@@ -327,19 +362,38 @@ export default function App() {
       />
       </div>
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-w-0 flex-1 flex-col bg-[var(--bg0)]">
         {isMobile && (
-          <div className="flex items-center gap-2 border-b border-[var(--line)] bg-[var(--bg1)] px-2 py-1">
+          <div className="flex h-11 flex-none items-center gap-2 border-b border-[var(--line)] bg-[var(--bg1)] px-2.5">
             <button
               type="button"
-              className="flex h-7 w-7 flex-none items-center justify-center rounded-lg text-[var(--mut)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--txt)]"
+              className="flex h-8 w-8 flex-none items-center justify-center rounded-lg text-[var(--mut)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--txt)]"
               onClick={() => setMobileNav(true)}
               title={t("打开导航")}
             >
               <Icon name="menu" size={16} />
             </button>
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-[var(--txt)]">
+              {view === "detail" && current
+                ? `${current.service || current.profile}`
+                : view === "groups"
+                  ? t("服务分组")
+                  : view === "mcp"
+                    ? t("MCP 配置")
+                    : view === "settings"
+                      ? t("全局设置")
+                      : selectedProject || "LifeCycle"}
+            </span>
+            <button
+              type="button"
+              className="flex h-8 w-8 flex-none items-center justify-center rounded-lg text-[var(--mut)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--txt)]"
+              onClick={() => setShowCommandPalette(true)}
+              title={t("命令面板 (⌘K)")}
+            >
+              <Icon name="search" size={15} />
+            </button>
             <span
-              className={`dot ml-auto flex-none ${online ? "dot-running" : "dot-crashed"}`}
+              className={`dot flex-none ${online ? "dot-running" : "dot-crashed"}`}
               title={online ? t("后端服务在线（端口 39517）") : t("后端服务离线")}
             />
           </div>
@@ -363,60 +417,71 @@ export default function App() {
         ) : view === "settings" ? (
           <SettingsPanel />
         ) : current ? (
-          <>
-            <div className="border-b border-[var(--line)] bg-[var(--bg1)] p-2 sm:p-4">
-              <div className="flex flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-start xl:justify-between">
-                <StatusCard
-                  status={current}
-                  project={sel.project}
-                  profiles={currentProjectProfiles}
-                  onRefresh={refresh}
-                  onSelect={openDetail}
-                  onAddProfile={(p) => {
-                    setSelectedProject(p);
-                    setRegisterKind("service");
-                    setShowRegister(true);
-                  }}
-                />
+          <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg0)]">
+            {/* 紧凑统一的服务详情顶栏：返回 + 服务身份/元信息 + 动作组 */}
+            <div className="flex flex-col gap-2.5 px-3 pt-3 pb-2.5 sm:px-5 sm:pt-3.5 sm:pb-3">
+              <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <button
+                    type="button"
+                    className="mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--bg1)] text-[var(--mut)] transition-colors hover:border-[var(--line3)] hover:text-[var(--txt)]"
+                    onClick={() => setView("services")}
+                    title={t("返回服务列表")}
+                  >
+                    <Icon name="back" size={13} />
+                  </button>
+                  <StatusCard
+                    status={current}
+                    project={sel.project}
+                    profiles={currentProjectProfiles}
+                    onRefresh={refresh}
+                    onSelect={openDetail}
+                    onAddProfile={(p) => {
+                      setSelectedProject(p);
+                      setRegisterKind("service");
+                      setShowRegister(true);
+                    }}
+                  />
+                </div>
 
-                {/* 运行与编译操作区分开展示（聚合为分段主次按钮，消除零乱） */}
-                <div className="flex flex-wrap items-center justify-end gap-2 md:gap-3">
-                  {/* 运行控制组（Segmented Running Control） */}
-                  <div className="flex items-center rounded-xl border border-[var(--line)] bg-[var(--bg2)]/80 p-1 shadow-xs">
+                {/* 运行与编译操作区：紧凑分段控制 */}
+                <div className="flex flex-wrap items-center gap-2 lg:flex-none lg:justify-end">
+                  {/* 运行控制组 */}
+                  <div className="flex items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--bg1)] p-1 shadow-xs">
                     {running ? (
-                      <div className="flex items-center gap-1">
+                      <>
                         <button
-                          className="flex items-center gap-1.5 rounded-lg bg-[var(--red-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--red)] transition-all hover:bg-[var(--red)] hover:text-white"
+                          className="btn btn-sm btn-soft-red h-7 px-2.5!"
                           disabled={isBusy}
                           onClick={stop}
                           title={t("停止当前运行中的服务")}
                         >
-                          <Icon name="stop" size={13} />
+                          <Icon name="stop" size={12} />
                           <span>{t("停止")}</span>
                         </button>
                         <button
-                          className="flex items-center gap-1.5 rounded-lg bg-[var(--bg1)] px-3 py-1.5 text-xs font-semibold text-[var(--amb)] transition-all hover:bg-[var(--amb-soft)] border border-[var(--line)]"
+                          className="btn btn-sm btn-ghost h-7 px-2! text-[var(--amb)]"
                           disabled={isBusy}
                           onClick={restart}
                           title={t("重启当前服务 (⌘R)")}
                         >
-                          <Icon name="restart" size={13} />
+                          <Icon name="restart" size={12} />
                           <span>{t("重启")}</span>
                         </button>
-                      </div>
+                      </>
                     ) : (
-                      <div className="flex items-center gap-1">
+                      <>
                         <button
-                          className="flex items-center gap-1.5 rounded-lg bg-[var(--grn)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:opacity-90"
+                          className="btn btn-sm btn-success h-7 px-3!"
                           disabled={isBusy}
                           onClick={start}
                           title={t("启动服务并等待就绪检测")}
                         >
-                          <Icon name="play" size={13} />
+                          <Icon name="play" size={12} />
                           <span>{t("启动")}</span>
                         </button>
                         <button
-                          className="flex items-center gap-1 rounded-lg bg-[var(--bg1)] px-2.5 py-1.5 text-xs font-medium text-[var(--mut)] hover:text-[var(--txt)] border border-[var(--line)]"
+                          className="btn btn-sm btn-ghost h-7 px-2!"
                           disabled={isBusy}
                           onClick={startFast}
                           title={t("快速启动（跳过就绪检查，直接拉起）")}
@@ -424,54 +489,54 @@ export default function App() {
                           <Icon name="zap" size={12} className="text-[var(--amb)]" />
                           <span>{t("快速")}</span>
                         </button>
-                      </div>
+                      </>
                     )}
                   </div>
 
-                  {/* 编译与打包控制组（Segmented Build Control） */}
-                  <div className="flex items-center rounded-xl border border-[var(--line)] bg-[var(--bg2)]/80 p-1 shadow-xs">
+                  {/* 编译与打包控制组 */}
+                  <div className="flex items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--bg1)] p-1 shadow-xs">
                     {compiling ? (
-                      <button className="flex items-center gap-1.5 rounded-lg bg-[var(--red-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--red)]" onClick={cancelCompile}>
+                      <button className="btn btn-sm btn-soft-red h-7 px-2.5!" onClick={cancelCompile}>
                         <span className="spinner" />
                         <span>{t("取消编译…")}</span>
                       </button>
                     ) : (
-                      <div className="flex items-center gap-1">
+                      <>
                         <button
-                          className="flex items-center gap-1.5 rounded-lg bg-[var(--blu)] px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:opacity-90"
+                          className="btn btn-sm btn-soft-blu h-7 px-2.5!"
                           disabled={isBusy}
                           onClick={compileQuick}
                           title={t("增量快速编译 (⌘B)")}
                         >
-                          <Icon name="compile" size={13} />
+                          <Icon name="compile" size={12} />
                           <span>{t("快速编译")}</span>
                         </button>
                         <button
-                          className="flex items-center gap-1 rounded-lg bg-[var(--bg1)] px-2 py-1.5 text-xs font-medium text-[var(--mut)] hover:text-[var(--txt)] border border-[var(--line)]"
+                          className="btn btn-sm btn-ghost h-7 px-2!"
                           disabled={isBusy}
                           onClick={() => setShowPartial(true)}
                           title={t("指定模块部分编译")}
                         >
                           <Icon name="grid" size={12} />
-                          <span>{t("部分")}</span>
+                          <span className="hidden sm:inline">{t("部分")}</span>
                         </button>
                         <button
-                          className="flex items-center gap-1 rounded-lg bg-[var(--bg1)] px-2 py-1.5 text-xs font-medium text-[var(--mut)] hover:text-[var(--txt)] border border-[var(--line)]"
+                          className="btn btn-sm btn-ghost h-7 px-2!"
                           disabled={isBusy}
                           onClick={compileFull}
                           title={t("全量完整编译")}
                         >
                           <Icon name="boxes" size={12} />
-                          <span>{t("全量")}</span>
+                          <span className="hidden sm:inline">{t("全量")}</span>
                         </button>
                         {packaging ? (
-                          <button className="flex items-center gap-1.5 rounded-lg bg-[var(--red-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--red)]" onClick={cancelCompile}>
+                          <button className="btn btn-sm btn-soft-red h-7 px-2!" onClick={cancelCompile}>
                             <span className="spinner" />
                             <span>{t("取消…")}</span>
                           </button>
                         ) : (
                           <button
-                            className="flex items-center gap-1 rounded-lg bg-[var(--bg1)] px-2 py-1.5 text-xs font-medium text-[var(--mut)] hover:text-[var(--txt)] border border-[var(--line)] disabled:opacity-40"
+                            className="btn btn-sm btn-ghost h-7 px-2! disabled:opacity-40"
                             disabled={isBusy || !current?.compile_package}
                             onClick={compilePackage}
                             title={
@@ -481,62 +546,146 @@ export default function App() {
                             }
                           >
                             <Icon name="pkg" size={12} />
-                            <span>{t("打包")}</span>
+                            <span className="hidden sm:inline">{t("打包")}</span>
                           </button>
                         )}
-                      </div>
+                        <button
+                          className="btn btn-sm btn-ghost h-7 px-2!"
+                          onClick={openOutputDir}
+                          title={t("打开打包产物 / 安装包文件夹")}
+                        >
+                          <Icon name="folder" size={12} className="text-[var(--amb)]" />
+                          <span className="hidden md:inline">{t("产物")}</span>
+                        </button>
+                        {actionCount > 0 && (
+                          <div className="relative">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost h-7 px-2!"
+                              disabled={isBusy}
+                              onClick={() => setShowActionsMenu((v) => !v)}
+                              title={t("更多构建 / 生命周期 / 插件任务（由 AI 或 YAML 自由扩展）")}
+                            >
+                              <Icon name="terminal" size={12} className="text-[var(--vio)]" />
+                              <span>{t("任务")}</span>
+                              <span className="mono rounded-full bg-[var(--bg2)] px-1 text-[10px] text-[var(--dim)]">
+                                {actionCount}
+                              </span>
+                              <Icon name="chev" size={11} className="text-[var(--dim)]" />
+                            </button>
+                            {showActionsMenu && (
+                              <div
+                                className="absolute right-0 top-full z-40 mt-1.5 max-h-80 w-72 overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--bg1)] p-1.5 shadow-xl"
+                                onMouseLeave={() => setShowActionsMenu(false)}
+                              >
+                                {groupedActions.map(([groupName, items], idx) => (
+                                  <div key={groupName} className={idx > 0 ? "mt-1.5 border-t border-[var(--line)] pt-1.5" : ""}>
+                                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--dim)]">
+                                      {groupName}
+                                    </div>
+                                    {items.map((actItem) => (
+                                      <button
+                                        key={actItem.name}
+                                        type="button"
+                                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg2)]"
+                                        onClick={() => runAction(actItem.name)}
+                                        title={actItem.description || actItem.command}
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <div className="truncate text-xs font-medium text-[var(--txt)]">
+                                            {actItem.label || actItem.name}
+                                          </div>
+                                          <div className="mono truncate text-[10px] text-[var(--dim)]">
+                                            $ {actItem.command}
+                                          </div>
+                                        </div>
+                                        <Icon name="play" size={11} className="flex-none text-[var(--blu)]" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
               </div>
+
               {message && (
-                <div className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--red)] bg-[var(--red-soft)] px-3 py-2 text-sm text-[var(--red)]">
+                <div className="flex items-start gap-2 rounded-lg border border-[var(--red)] bg-[var(--red-soft)] px-3 py-2 text-xs text-[var(--red)]">
                   <Icon name="warn" size={14} className="mt-0.5 flex-none" />
                   <span className="min-w-0 break-all">{message}</span>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center gap-1 border-b border-[var(--line)] bg-[var(--bg1)] px-2 sm:px-4">
-              {TABS.map(([id, label, icon]) => (
-                <button
-                  key={id}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 text-sm transition-colors sm:px-3 sm:py-2 ${
-                    tab === id
-                      ? "border-b-2 border-[var(--blu)] font-medium text-[var(--blu)]"
-                      : "text-[var(--mut)] hover:text-[var(--txt)]"
-                  }`}
-                  onClick={() => setTab(id)}
-                >
-                  <Icon name={icon} size={13} />
-                  {t(label)}
-                  {id === "errors" && currentErrors ? ` (${currentErrors.errors.length})` : ""}
-                </button>
-              ))}
-              <span className="flex-1" />
-              <button className="btn btn-ghost btn-sm" title={t("重新读取 lifecycle.toml，无需重启")} onClick={reload}>
-                <Icon name="refresh" size={12} />
-                {t("重载配置")}
-              </button>
-            </div>
+            {/* 主体工作区卡片：标签栏与日志/错误/配置面板融为一体，视觉绝对聚焦 */}
+            <div className="flex min-h-0 flex-1 flex-col px-2 pb-2 sm:px-5 sm:pb-4">
+              <div className="stage-card flex min-h-0 flex-1 flex-col overflow-hidden">
+                <div className="flex flex-none items-center gap-1 border-b border-[var(--line)] bg-[var(--bg1)] px-2 sm:px-3">
+                  {TABS.map(([id, label, icon]) => (
+                    <button
+                      key={id}
+                      className={`flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs transition-colors sm:px-3 sm:text-[13px] ${
+                        tab === id
+                          ? "border-[var(--blu)] font-semibold text-[var(--blu)]"
+                          : "border-transparent text-[var(--mut)] hover:text-[var(--txt)]"
+                      }`}
+                      onClick={() => setTab(id)}
+                    >
+                      <Icon name={icon} size={13} />
+                      {t(label)}
+                      {id === "errors" && currentErrors ? (
+                        <span className={`mono rounded-full px-1.5 py-px text-[10px] ${currentErrors.errors.length ? "bg-[var(--red-soft)] text-[var(--red)]" : "bg-[var(--bg2)] text-[var(--dim)]"}`}>
+                          {currentErrors.errors.length}
+                        </span>
+                      ) : null}
+                    </button>
+                  ))}
+                  <span className="flex-1" />
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    title={t("在文件管理器中打开当前服务的配置文件")}
+                    onClick={openConfigFile}
+                  >
+                    <Icon name="config" size={12} />
+                    <span className="hidden sm:inline">{t("打开配置文件")}</span>
+                  </button>
+                  <button className="btn btn-ghost btn-sm" title={t("重新读取配置文件，无需重启")} onClick={reload}>
+                    <Icon name="refresh" size={12} />
+                    <span className="hidden sm:inline">{t("重载配置")}</span>
+                  </button>
+                </div>
 
-            <div className="min-h-0 flex-1" key={key}>
-              {tab === "logs" ? (
-                <LogPanel
-                  project={sel.project}
-                  profile={sel.profile}
-                  maxLines={settings.log_lines ?? 5000}
-                  initialSource={logSource}
-                  currentPort={current?.port}
-                  onRestart={restart}
-                />
-              ) : tab === "errors" ? (
-                <ErrorsPanel result={currentErrors} />
-              ) : (
-                <ConfigPanel project={sel.project} profile={sel.profile} current={current} onRefresh={refresh} />
-              )}
+                <div className="min-h-0 flex-1" key={key}>
+                  {tab === "logs" ? (
+                    <LogPanel
+                      project={sel.project}
+                      profile={sel.profile}
+                      maxLines={settings.log_lines ?? 5000}
+                      initialSource={logSource}
+                      currentPort={current?.port}
+                      onRestart={restart}
+                    />
+                  ) : tab === "errors" ? (
+                    <ErrorsPanel result={currentErrors} />
+                  ) : (
+                    <ConfigPanel
+                      project={sel.project}
+                      profile={sel.profile}
+                      current={current}
+                      onRefresh={refresh}
+                      onRunAction={runAction}
+                      onOpenOutput={openOutputDir}
+                    />
+                  )}
+                </div>
+              </div>
             </div>
-          </>
+          </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--dim)]">
             {message ? (

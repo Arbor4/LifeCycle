@@ -29,7 +29,11 @@ async fn main() -> anyhow::Result<()> {
         configs.extend(lifecycle_mcp::scan_projects(&dir));
     }
     if configs.is_empty() {
-        configs.push(PathBuf::from("lifecycle.toml"));
+        if let Some(p) = lifecycle_core::yaml_config::resolve_project_config(std::path::Path::new(".")) {
+            configs.push(p);
+        } else {
+            configs.push(PathBuf::from("lifecycle.toml"));
+        }
     }
     lifecycle_mcp::serve_stdio(configs).await
 }

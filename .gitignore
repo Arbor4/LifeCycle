@@ -1,5 +1,9 @@
 target/
-.lifecycle/
+**/.lifecycle/logs/
+**/.lifecycle/state.json
+**/.lifecycle/builds.json
+**/.lifecycle/*.lock
+*.toml.bak
 node_modules/
 dist/
 .DS_Store

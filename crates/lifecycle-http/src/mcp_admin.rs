@@ -2,12 +2,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::Json;
+use axum::middleware;
+use axum::{Json, Router};
 use lifecycle_core::Error;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use tower_http::cors::CorsLayer;
 
-use crate::{ApiError, ApiResult, AppState};
+use crate::{generate_token, mcp_http_guard, ApiError, ApiResult, AppState, McpHttpConfig};
 
 fn home() -> PathBuf {
     std::env::var("HOME")
@@ -26,12 +28,14 @@ fn absolute(path: &std::path::Path) -> String {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
-    /// `{"mcpServers": {...}}` — Claude Desktop / Cursor / Gemini CLI
+    /// `{"mcpServers": {...}}` — Claude Desktop / Cursor / Gemini CLI / Antigravity
     McpServers,
     /// `{"servers": {...}}` — VS Code Copilot
     Servers,
     /// `[mcp_servers.lifecycle]` — Codex CLI
     CodexToml,
+    /// DeepSeek Harness YAML plugin insert
+    DeepSeekYaml,
     /// Managed inside the app's own settings UI; copy/paste only.
     CopyOnly,
 }
@@ -108,6 +112,22 @@ fn clients() -> Vec<Client> {
             note: "HTTP 模式使用 httpUrl 字段。",
         },
         Client {
+            id: "antigravity",
+            name: "Antigravity",
+            path: Some(home().join(".gemini").join("antigravity").join("mcp_config.json")),
+            format: Format::McpServers,
+            supports_http: true,
+            note: "写入 ~/.gemini/antigravity/mcp_config.json；也可复制后在 Antigravity MCP 设置中粘贴。",
+        },
+        Client {
+            id: "deepseek",
+            name: "DeepSeek Harness",
+            path: None,
+            format: Format::DeepSeekYaml,
+            supports_http: false,
+            note: "复制以下 YAML 片段粘贴到 DeepSeek Harness 配置中。",
+        },
+        Client {
             id: "qoder",
             name: "Qoder",
             path: None,
@@ -165,12 +185,120 @@ fn stdio_entry(command: &str, args: &[String]) -> Value {
     Value::Object(entry)
 }
 
-fn http_entry(client: &Client, url: &str) -> Value {
-    match client.id {
-        "gemini" => json!({"httpUrl": url}),
-        "vscode" => json!({"type": "http", "url": url}),
-        _ => json!({"url": url}),
+fn normalize_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        "/mcp".into()
+    } else if trimmed.starts_with('/') {
+        trimmed.trim_end_matches('/').into()
+    } else {
+        format!("/{}", trimmed.trim_end_matches('/'))
     }
+}
+
+pub fn endpoint_of(cfg: &McpHttpConfig) -> String {
+    let host = cfg.host.trim();
+    let display_host = if host.is_empty() || host == "0.0.0.0" || host == "::" {
+        "127.0.0.1"
+    } else {
+        host
+    };
+    let path = normalize_path(&cfg.path);
+    format!("http://{display_host}:{}{path}", cfg.port)
+}
+
+fn is_shared_main_listener(cfg: &McpHttpConfig, main_port: u16) -> bool {
+    let host = cfg.host.trim();
+    (host.is_empty() || host == "127.0.0.1" || host == "localhost")
+        && cfg.port == main_port
+        && normalize_path(&cfg.path) == "/mcp"
+}
+
+pub async fn apply_http_config(state: &Arc<AppState>) {
+    let cfg = state.settings.lock().await.mcp_http.clone();
+    let mut rt = state.mcp_http_rt.lock().await;
+    if let Some(tx) = rt.shutdown_tx.take() {
+        let _ = tx.send(());
+    }
+    rt.last_error = None;
+
+    if !cfg.enabled {
+        rt.running = false;
+        return;
+    }
+
+    if is_shared_main_listener(&cfg, state.port) {
+        rt.running = true;
+        return;
+    }
+
+    let host = if cfg.host.trim().is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        cfg.host.trim().to_string()
+    };
+    let port = cfg.port;
+    let path = normalize_path(&cfg.path);
+
+    match tokio::net::TcpListener::bind((host.as_str(), port)).await {
+        Ok(listener) => {
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let mcp_service = lifecycle_mcp::streamable_http_service(
+                state.ws.clone(),
+                state.mcp_sessions.clone(),
+            );
+            let app = Router::new()
+                .nest_service(&path, mcp_service)
+                .layer(middleware::from_fn_with_state(state.clone(), mcp_http_guard))
+                .layer(CorsLayer::permissive())
+                .with_state(state.clone());
+            tokio::spawn(async move {
+                let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+                    let _ = rx.await;
+                });
+                if let Err(e) = server.await {
+                    tracing::warn!("dedicated MCP HTTP server exited: {e}");
+                }
+            });
+            tracing::info!("MCP Streamable HTTP listening on http://{host}:{port}{path}");
+            rt.shutdown_tx = Some(tx);
+            rt.running = true;
+        }
+        Err(e) => {
+            rt.running = false;
+            rt.last_error = Some(format!("无法监听 {host}:{port}: {e}"));
+        }
+    }
+}
+
+fn http_entry(client: &Client, url: &str, token: Option<&str>) -> Value {
+    let mut map = match client.id {
+        "gemini" => {
+            let mut m = Map::new();
+            m.insert("httpUrl".into(), json!(url));
+            m
+        }
+        "vscode" => {
+            let mut m = Map::new();
+            m.insert("type".into(), json!("http"));
+            m.insert("url".into(), json!(url));
+            m
+        }
+        _ => {
+            let mut m = Map::new();
+            m.insert("url".into(), json!(url));
+            m
+        }
+    };
+    if let Some(tok) = token {
+        if !tok.is_empty() {
+            map.insert(
+                "headers".into(),
+                json!({ "Authorization": format!("Bearer {tok}") }),
+            );
+        }
+    }
+    Value::Object(map)
 }
 
 fn snippet(client: &Client, entry: &Value) -> String {
@@ -214,6 +342,26 @@ fn snippet(client: &Client, entry: &Value) -> String {
             }
             servers["lifecycle"] = toml_edit::Item::Table(table);
             doc.to_string()
+        }
+        Format::DeepSeekYaml => {
+            let cmd = entry
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("lifecycle-mcp");
+            let mut out = format!(
+                "- insert:\n    - id: mcp-lifecycle\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: lifecycle\n        transport: stdio\n        command: \"{cmd}\""
+            );
+            if let Some(args) = entry.get("args").and_then(|v| v.as_array()) {
+                if !args.is_empty() {
+                    out.push_str("\n        args:");
+                    for a in args {
+                        if let Some(s) = a.as_str() {
+                            out.push_str(&format!("\n          - \"{s}\""));
+                        }
+                    }
+                }
+            }
+            out
         }
         Format::Servers => serde_json::to_string_pretty(&json!({"servers": {"lifecycle": entry}}))
             .unwrap_or_default(),
@@ -265,7 +413,17 @@ pub async fn info(State(state): State<Arc<AppState>>) -> ApiResult {
         config_args.push(absolute(&path));
     }
 
-    let url = format!("http://127.0.0.1:{}/mcp", state.port);
+    let http_cfg = state.settings.lock().await.mcp_http.clone();
+    let (http_running, http_last_error) = {
+        let rt = state.mcp_http_rt.lock().await;
+        (rt.running, rt.last_error.clone())
+    };
+    let url = endpoint_of(&http_cfg);
+    let active_token = if http_cfg.remote_access && !http_cfg.bearer_token.trim().is_empty() {
+        Some(http_cfg.bearer_token.trim().to_string())
+    } else {
+        None
+    };
     let command = exe.to_string_lossy().into_owned();
     let stdio = stdio_entry(&command, &config_args);
     let policy = state.ws.mcp_policy();
@@ -278,7 +436,7 @@ pub async fn info(State(state): State<Arc<AppState>>) -> ApiResult {
                 None => (false, false),
             };
             let entry_http = if c.supports_http {
-                Some(http_entry(c, &url))
+                Some(http_entry(c, &url, active_token.as_deref()))
             } else {
                 None
             };
@@ -302,7 +460,13 @@ pub async fn info(State(state): State<Arc<AppState>>) -> ApiResult {
 
     Ok(Json(json!({
         "endpoint": url,
-        "port": state.port,
+        "port": http_cfg.port,
+        "main_port": state.port,
+        "http_config": http_cfg,
+        "http_runtime": {
+            "running": http_running,
+            "last_error": http_last_error,
+        },
         "stdio": {
             "command": command,
             "args": config_args,
@@ -366,6 +530,90 @@ pub async fn put_policy(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct HttpConfigBody {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub remote_access: bool,
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+}
+
+pub async fn put_http_config(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<HttpConfigBody>,
+) -> ApiResult {
+    let host = if body.host.trim().is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        body.host.trim().to_string()
+    };
+    let path = normalize_path(&body.path);
+    if body.port == 0 {
+        return Err(ApiError(Error::Config("端口号不能为 0".into())));
+    }
+    let is_local = host == "127.0.0.1" || host == "localhost" || host == "::1";
+    if !is_local && !body.remote_access {
+        return Err(ApiError(Error::Config(
+            "监听非本机地址时请先开启「远程访问」开关".into(),
+        )));
+    }
+    if body.enabled && !is_local && body.port == state.port {
+        return Err(ApiError(Error::Config(format!(
+            "端口 {} 已被本地控制台服务占用，远程监听请使用其他端口（如 {}）",
+            state.port,
+            state.port + 1
+        ))));
+    }
+
+    let saved_cfg = {
+        let mut s = state.settings.lock().await;
+        s.mcp_http.enabled = body.enabled;
+        s.mcp_http.host = host;
+        s.mcp_http.port = body.port;
+        s.mcp_http.path = path;
+        s.mcp_http.remote_access = body.remote_access;
+        s.mcp_http.allowed_hosts = body
+            .allowed_hosts
+            .into_iter()
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        if s.mcp_http.bearer_token.trim().is_empty() {
+            s.mcp_http.bearer_token = generate_token();
+        }
+        state.save_settings_file(&s)?;
+        s.mcp_http.clone()
+    };
+
+    apply_http_config(&state).await;
+    let (running, last_error) = {
+        let rt = state.mcp_http_rt.lock().await;
+        (rt.running, rt.last_error.clone())
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "endpoint": endpoint_of(&saved_cfg),
+        "http_config": saved_cfg,
+        "http_runtime": {
+            "running": running,
+            "last_error": last_error,
+        }
+    })))
+}
+
+pub async fn rotate_http_token(State(state): State<Arc<AppState>>) -> ApiResult {
+    let token = generate_token();
+    {
+        let mut s = state.settings.lock().await;
+        s.mcp_http.bearer_token = token.clone();
+        state.save_settings_file(&s)?;
+    }
+    Ok(Json(json!({ "ok": true, "bearer_token": token })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ClientConfigBody {
     client: String,
     #[serde(default = "default_mode")]
@@ -399,10 +647,16 @@ pub async fn client_config(
         )))
     })?;
 
-    let url = format!("http://127.0.0.1:{}/mcp", state.port);
+    let http_cfg = state.settings.lock().await.mcp_http.clone();
+    let url = endpoint_of(&http_cfg);
+    let active_token = if http_cfg.remote_access && !http_cfg.bearer_token.trim().is_empty() {
+        Some(http_cfg.bearer_token.trim().to_string())
+    } else {
+        None
+    };
     let use_http = body.mode == "http" && client.supports_http;
     let entry = if use_http {
-        http_entry(client, &url)
+        http_entry(client, &url, active_token.as_deref())
     } else {
         let (exe, mut args, _) = stdio_command();
         for (_, engine) in state.ws.snapshot() {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
@@ -35,6 +35,8 @@ pub struct Profile {
     #[serde(default = "default_workdir")]
     pub workdir: String,
     #[serde(default)]
+    pub output_dir: Option<String>,
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub start: StartConfig,
     #[serde(default)]
@@ -43,6 +45,25 @@ pub struct Profile {
     pub restart: Option<RestartConfig>,
     #[serde(default)]
     pub compile: CompileConfig,
+    /// Unlimited extensible build/lifecycle/plugin actions (e.g., Maven clean/test/verify/install/deploy).
+    #[serde(default)]
+    pub actions: BTreeMap<String, ActionConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ActionConfig {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parser: Option<String>,
+    #[serde(default = "default_compile_timeout")]
+    pub timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 fn default_workdir() -> String {
@@ -181,6 +202,9 @@ fn default_transport() -> String {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
+        if crate::yaml_config::is_yaml_project(path) {
+            return crate::yaml_config::load_yaml_project(path);
+        }
         let text = std::fs::read_to_string(path).map_err(|e| {
             Error::Config(format!("cannot read {}: {e}", path.display()))
         })?;
@@ -239,6 +263,7 @@ pub struct ProfilePatch {
     pub service: Option<String>,
     pub env_name: Option<String>,
     pub workdir: Option<String>,
+    pub output_dir: Option<String>,
     pub env: Option<BTreeMap<String, String>>,
     pub start_command: Option<String>,
     pub fast_start_command: Option<String>,
@@ -252,6 +277,8 @@ pub struct ProfilePatch {
     pub compile_partial: Option<CompilePatch>,
     pub compile_full: Option<CompilePatch>,
     pub compile_package: Option<CompilePatch>,
+    /// Optional custom actions map (replaces actions if Some; empty command deletes an action).
+    pub actions: Option<BTreeMap<String, ActionConfig>>,
 }
 
 /// One compile-slot patch: command + optional parser + optional timeout override.
@@ -316,6 +343,9 @@ fn remove_table_if_empty(doc: &mut toml_edit::DocumentMut, keys: &[&str]) {
 }
 
 pub fn update_profile(path: &Path, profile: &str, patch: &ProfilePatch) -> Result<()> {
+    if crate::yaml_config::is_yaml_project(path) {
+        return crate::yaml_config::yaml_update_profile(path, profile, patch);
+    }
     if profile.trim().is_empty() {
         return Err(Error::Config("profile name must not be empty".into()));
     }
@@ -358,6 +388,13 @@ pub fn update_profile(path: &Path, profile: &str, patch: &ProfilePatch) -> Resul
             remove_key(&mut doc, &["profiles", profile, "workdir"]);
         } else {
             ensure_table(&mut doc, &base)["workdir"] = toml_edit::value(w.as_str());
+        }
+    }
+    if let Some(out_dir) = &patch.output_dir {
+        if out_dir.trim().is_empty() {
+            remove_key(&mut doc, &["profiles", profile, "output_dir"]);
+        } else {
+            ensure_table(&mut doc, &base)["output_dir"] = toml_edit::value(out_dir.as_str());
         }
     }
     if let Some(env) = &patch.env {
@@ -450,6 +487,33 @@ pub fn update_profile(path: &Path, profile: &str, patch: &ProfilePatch) -> Resul
         }
     }
 
+    if let Some(actions) = &patch.actions {
+        for (act_name, act) in actions {
+            if act.command.trim().is_empty() {
+                remove_key(&mut doc, &["profiles", profile, "actions", act_name]);
+                remove_table_if_empty(&mut doc, &["profiles", profile, "actions"]);
+            } else {
+                let t = ensure_table(&mut doc, &["profiles", profile, "actions", act_name]);
+                t["command"] = toml_edit::value(act.command.as_str());
+                if let Some(l) = &act.label {
+                    t["label"] = toml_edit::value(l.as_str());
+                }
+                if let Some(g) = &act.group {
+                    t["group"] = toml_edit::value(g.as_str());
+                }
+                if let Some(p) = &act.parser {
+                    t["parser"] = toml_edit::value(p.as_str());
+                }
+                if let Some(d) = &act.description {
+                    t["description"] = toml_edit::value(d.as_str());
+                }
+                if act.timeout_ms != 300_000 {
+                    t["timeout_ms"] = toml_edit::value(act.timeout_ms as i64);
+                }
+            }
+        }
+    }
+
     // 新建的 profile 保留显式表头，避免只渲染出 [profiles.x.start]
     if !existed {
         if let Some(t) = doc
@@ -473,8 +537,11 @@ pub fn update_profile(path: &Path, profile: &str, patch: &ProfilePatch) -> Resul
     Ok(())
 }
 
-/// Remove a profile from lifecycle.toml.
+/// Remove a profile from lifecycle config.
 pub fn delete_profile(path: &Path, profile: &str) -> Result<()> {
+    if crate::yaml_config::is_yaml_project(path) {
+        return crate::yaml_config::yaml_delete_profile(path, profile);
+    }
     let text = std::fs::read_to_string(path)
         .map_err(|e| Error::Config(format!("cannot read {}: {e}", path.display())))?;
     let mut doc = text
@@ -491,8 +558,11 @@ pub fn delete_profile(path: &Path, profile: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rename the project in lifecycle.toml.
+/// Rename the project in lifecycle config.
 pub fn rename_project(path: &Path, new_name: &str) -> Result<()> {
+    if crate::yaml_config::is_yaml_project(path) {
+        return crate::yaml_config::yaml_rename_project(path, new_name);
+    }
     if new_name.trim().is_empty() {
         return Err(Error::Config("project name must not be empty".into()));
     }
@@ -510,8 +580,11 @@ pub fn rename_project(path: &Path, new_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rename a profile key in `[profiles]` in lifecycle.toml.
+/// Rename a profile key in lifecycle config.
 pub fn rename_profile(path: &Path, old_key: &str, new_key: &str) -> Result<()> {
+    if crate::yaml_config::is_yaml_project(path) {
+        return crate::yaml_config::yaml_rename_profile(path, old_key, new_key);
+    }
     if new_key.trim().is_empty() {
         return Err(Error::Config("profile name must not be empty".into()));
     }
@@ -543,8 +616,11 @@ pub fn rename_profile(path: &Path, old_key: &str, new_key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rename a service across all profiles of that service in lifecycle.toml.
+/// Rename a service across all profiles of that service.
 pub fn rename_service(path: &Path, old_service: &str, new_service: &str) -> Result<()> {
+    if crate::yaml_config::is_yaml_project(path) {
+        return crate::yaml_config::yaml_rename_service(path, old_service, new_service);
+    }
     if new_service.trim().is_empty() {
         return Err(Error::Config("service name must not be empty".into()));
     }
@@ -622,11 +698,7 @@ pub struct ProjectPaths {
 
 impl ProjectPaths {
     pub fn new(config_path: &Path, config: &Config) -> Self {
-        let root = config_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_path_buf();
+        let root = crate::yaml_config::project_root(config_path);
         let log_dir = root.join(&config.logs.dir);
         let state_file = root.join(".lifecycle").join("state.json");
         Self {
@@ -641,7 +713,8 @@ impl ProjectPaths {
     }
 
     pub fn log_file(&self, profile: &str, source: &str) -> PathBuf {
-        self.log_dir.join(format!("{profile}-{source}.log"))
+        let safe = profile.replace([':', '/', '\\'], "-");
+        self.log_dir.join(format!("{safe}-{source}.log"))
     }
 }
 

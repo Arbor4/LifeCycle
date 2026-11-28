@@ -100,17 +100,17 @@ export default function Sidebar({
 
   return (
     <aside
-      className={`flex shrink-0 flex-col border-r border-[var(--line)] bg-[var(--bg1)] transition-[width] duration-200 ${
-        collapsed ? "w-14" : "w-64"
+      className={`relative flex shrink-0 flex-col border-r border-[var(--line)] bg-[var(--bg0)]/95 transition-[width] duration-200 ${
+        collapsed ? "w-14" : "w-60"
       }`}
     >
       {/* 顶部 Brand 栏 */}
-      <div className={`flex items-center gap-2.5 border-b border-[var(--line)] p-3 ${collapsed ? "justify-center px-0" : ""}`}>
-        <Logo size={collapsed ? 26 : 30} className="flex-none" />
+      <div className={`flex h-13 items-center gap-2.5 border-b border-[var(--line)] px-3 ${collapsed ? "justify-center px-0" : ""}`}>
+        <Logo size={collapsed ? 26 : 28} className="flex-none" />
         {!collapsed && (
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between">
-              <span className="text-[16px] font-semibold leading-tight tracking-tight">LifeCycle</span>
+              <span className="text-[15px] font-semibold leading-tight tracking-tight">LifeCycle</span>
               <span
                 className={`dot flex-none ${online ? "dot-running" : "dot-crashed"}`}
                 title={online ? t("后端服务在线（端口 39517）") : t("后端服务离线")}
@@ -130,7 +130,7 @@ export default function Sidebar({
       </div>
 
       {/* 顶部主导航 */}
-      <nav className={`flex flex-col gap-1 p-2 ${collapsed ? "items-center" : ""}`}>
+      <nav className={`flex flex-col gap-0.5 p-2 ${collapsed ? "items-center" : ""}`}>
         {NAV.map((n) => {
           const active =
             view === n.id && (n.id !== "services" || !selectedProject);
@@ -155,9 +155,9 @@ export default function Sidebar({
                 onNavigate(n.id);
               }}
             >
-              <Icon name={n.icon} size={16} />
+              <Icon name={n.icon} size={15} />
               {!collapsed && t(n.label)}
-              {!collapsed && active && <Icon name="right" size={13} className="ml-auto opacity-60" />}
+              {!collapsed && active && <Icon name="right" size={12} className="ml-auto opacity-60" />}
             </button>
           );
         })}
@@ -166,11 +166,11 @@ export default function Sidebar({
       {/* 展开状态下的搜索框与项目树 */}
       {!collapsed && (
         <>
-          <div className="px-3 pb-2">
+          <div className="px-2.5 pb-2">
             <div className="relative">
               <Icon name="search" size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
               <input
-                className="input w-full pl-8! pr-7! text-xs"
+                className="input h-8 w-full bg-[var(--bg1)] pl-8! pr-7! text-xs"
                 placeholder={t("搜索项目或服务…")}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -188,11 +188,11 @@ export default function Sidebar({
             </div>
           </div>
 
-          {/* Projects 列表顶栏：参考用户布局（Projects 标题 + 折叠切换 + 添加项目按钮） */}
-          <div className="flex items-center justify-between border-y border-[var(--line)] px-3 py-1.5 bg-[var(--bg1)]">
+          {/* Projects 列表顶栏 */}
+          <div className="flex items-center justify-between border-y border-[var(--line)]/80 px-3 py-1.5">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-bold tracking-tight text-[var(--txt)]">Projects</span>
-              <span className="rounded-full bg-[var(--bg2)] px-1.5 py-0.2 text-[10px] font-semibold mono text-[var(--dim)]">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--dim)]">Projects</span>
+              <span className="rounded-full bg-[var(--bg2)] px-1.5 py-px text-[10px] font-semibold mono text-[var(--dim)]">
                 {projects.length}
               </span>
             </div>
@@ -203,16 +203,16 @@ export default function Sidebar({
                 title={collapsedProjects.size === 0 ? t("折叠全部项目") : t("展开全部项目")}
                 onClick={toggleExpandAll}
               >
-                <Icon name={collapsedProjects.size === 0 ? "filter" : "down"} size={13} />
+                <Icon name={collapsedProjects.size === 0 ? "filter" : "down"} size={12} />
               </button>
               <button
                 type="button"
-                className="flex items-center gap-1 rounded bg-[var(--blu-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--blu)] hover:bg-[var(--blu)] hover:text-white transition-colors"
+                className="flex items-center gap-1 rounded-md bg-[var(--blu-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--blu)] hover:bg-[var(--acc-blu)] hover:text-white transition-colors"
                 title={t("添加项目（支持文件夹直接选择）")}
                 onClick={onOpenAddProject}
               >
-                <Icon name="folderPlus" size={13} />
-                <span className="text-[11px]">{t("添加")}</span>
+                <Icon name="folderPlus" size={12} />
+                <span>{t("添加")}</span>
               </button>
             </div>
           </div>

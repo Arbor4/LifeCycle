@@ -1,0 +1,20 @@
+workdir: ui
+output_dir: ui/dist
+start:
+  command: npm run dev
+  fast_command: ./node_modules/.bin/vite
+  ready_pattern: "Local:|ready in"
+  ready_timeout_ms: 60000
+compile:
+  quick:
+    command: npm run build
+    parser: generic
+    timeout_ms: 300000
+  full:
+    command: rm -rf dist && npm run build
+    parser: generic
+    timeout_ms: 300000
+  package:
+    command: npm run build
+    parser: generic
+    timeout_ms: 300000

@@ -274,11 +274,11 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
         </div>
       )}
 
-      {/* 单行紧凑高能工具栏（高度 38px，极度节省垂直空间） */}
-      <div className="flex h-10 flex-none items-center justify-between border-b border-[var(--line)] bg-[var(--bg1)] px-2.5 sm:px-3 gap-2">
+      {/* 响应式紧凑高能工具栏 */}
+      <div className="flex min-h-10 flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg1)] px-2.5 py-1.5 sm:px-3">
         {/* 左侧：日志源分段胶囊 + 级别快捷筛选徽标 */}
         <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center rounded-lg bg-[var(--bg2)] p-0.5 border border-[var(--line)]">
+          <div className="flex items-center rounded-lg border border-[var(--line)] bg-[var(--bg2)] p-0.5">
             <button
               type="button"
               className={sourceBtn(source === "run")}
@@ -300,17 +300,17 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
           </div>
 
           {/* 级别筛选分段徽标 */}
-          <div className="hidden lg:flex items-center rounded-md bg-[var(--bg2)]/60 p-0.5 border border-[var(--line)] text-[11px]">
+          <div className="hidden sm:flex items-center rounded-md border border-[var(--line)] bg-[var(--bg2)]/60 p-0.5 text-[11px]">
             <button
               type="button"
-              className={`px-2 py-0.5 rounded transition-colors ${level === "all" ? "bg-[var(--bg1)] font-semibold text-[var(--txt)] shadow-xs" : "text-[var(--dim)] hover:text-[var(--txt)]"}`}
+              className={`rounded px-2 py-0.5 transition-colors ${level === "all" ? "bg-[var(--bg1)] font-semibold text-[var(--txt)] shadow-xs" : "text-[var(--dim)] hover:text-[var(--txt)]"}`}
               onClick={() => setLevel("all")}
             >
               {t("全部")}
             </button>
             <button
               type="button"
-              className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors ${level === "error" ? "bg-[var(--red-soft)] font-semibold text-[var(--red)] shadow-xs" : "text-[var(--dim)] hover:text-[var(--red)]"}`}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${level === "error" ? "bg-[var(--red-soft)] font-semibold text-[var(--red)] shadow-xs" : "text-[var(--dim)] hover:text-[var(--red)]"}`}
               onClick={() => setLevel(level === "error" ? "all" : "error")}
             >
               <span>{t("错误")}</span>
@@ -318,7 +318,7 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
             </button>
             <button
               type="button"
-              className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors ${level === "warn" ? "bg-[var(--amb-soft)] font-semibold text-[var(--amb)] shadow-xs" : "text-[var(--dim)] hover:text-[var(--amb)]"}`}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${level === "warn" ? "bg-[var(--amb-soft)] font-semibold text-[var(--amb)] shadow-xs" : "text-[var(--dim)] hover:text-[var(--amb)]"}`}
               onClick={() => setLevel(level === "warn" ? "all" : "warn")}
             >
               <span>{t("警告")}</span>

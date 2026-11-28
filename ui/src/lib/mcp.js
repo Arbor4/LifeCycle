@@ -21,13 +21,14 @@ function parseBody(text, contentType) {
   return JSON.parse(text);
 }
 
-async function rpc(endpoint, payload, sessionId, protocol) {
+async function rpc(endpoint, payload, sessionId, protocol, bearerToken) {
   const headers = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
   };
   if (sessionId) headers["mcp-session-id"] = sessionId;
   if (protocol) headers["mcp-protocol-version"] = protocol;
+  if (bearerToken) headers["authorization"] = `Bearer ${bearerToken}`;
   const res = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload) });
   const sid = res.headers.get("mcp-session-id");
   const text = await res.text();
@@ -38,29 +39,36 @@ async function rpc(endpoint, payload, sessionId, protocol) {
 }
 
 /// 真实走一遍 MCP Streamable HTTP 握手，返回 AI 客户端此刻能看到的工具。
-export async function probeMcp(endpoint) {
+export async function probeMcp(endpoint, bearerToken = "") {
   const started = performance.now();
-  const init = await rpc(endpoint, {
-    jsonrpc: "2.0",
-    id: ++seq,
-    method: "initialize",
-    params: {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "lifecycle-console", version: "0.1.0" },
+  const init = await rpc(
+    endpoint,
+    {
+      jsonrpc: "2.0",
+      id: ++seq,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "lifecycle-console", version: "0.1.0" },
+      },
     },
-  });
+    null,
+    null,
+    bearerToken
+  );
   if (init.data?.error) throw new Error(init.data.error.message);
   const sessionId = init.sid;
   const protocol = init.data?.result?.protocolVersion ?? "2025-06-18";
   const serverInfo = init.data?.result?.serverInfo ?? {};
 
-  await rpc(endpoint, { jsonrpc: "2.0", method: "notifications/initialized" }, sessionId, protocol);
+  await rpc(endpoint, { jsonrpc: "2.0", method: "notifications/initialized" }, sessionId, protocol, bearerToken);
   const list = await rpc(
     endpoint,
     { jsonrpc: "2.0", id: ++seq, method: "tools/list", params: {} },
     sessionId,
-    protocol
+    protocol,
+    bearerToken
   );
   if (list.data?.error) throw new Error(list.data.error.message);
   const tools = (list.data?.result?.tools ?? []).map((t) => ({
@@ -69,9 +77,11 @@ export async function probeMcp(endpoint) {
   }));
 
   if (sessionId) {
+    const delHeaders = { "mcp-session-id": sessionId, "mcp-protocol-version": protocol };
+    if (bearerToken) delHeaders["authorization"] = `Bearer ${bearerToken}`;
     fetch(endpoint, {
       method: "DELETE",
-      headers: { "mcp-session-id": sessionId, "mcp-protocol-version": protocol },
+      headers: delHeaders,
     }).catch(() => {});
   }
   return {

@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -25,6 +26,56 @@ mod mcp_admin;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct McpHttpConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub remote_access: bool,
+    pub allowed_hosts: Vec<String>,
+    pub bearer_token: String,
+}
+
+impl Default for McpHttpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            host: "127.0.0.1".into(),
+            port: 39517,
+            path: "/mcp".into(),
+            remote_access: false,
+            allowed_hosts: Vec::new(),
+            bearer_token: generate_token(),
+        }
+    }
+}
+
+pub fn generate_token() -> String {
+    let mut bytes = [0u8; 16];
+    let ok = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    if !ok {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let mix = nanos ^ (pid << 64) ^ 0x9e37_79b9_7f4a_7c15;
+        bytes = mix.to_le_bytes();
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Default)]
+pub struct McpHttpRuntime {
+    pub shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    pub running: bool,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub editor_command: String,
     pub notifications: bool,
@@ -35,6 +86,7 @@ pub struct Settings {
     pub theme: String,
     /// "zh" | "en"
     pub language: String,
+    pub mcp_http: McpHttpConfig,
 }
 
 impl Default for Settings {
@@ -47,6 +99,7 @@ impl Default for Settings {
             compile_timeout_ms: 300_000,
             theme: "system".into(),
             language: "zh".into(),
+            mcp_http: McpHttpConfig::default(),
         }
     }
 }
@@ -57,24 +110,37 @@ pub struct AppState {
     pub settings_path: PathBuf,
     pub port: u16,
     pub mcp_sessions: Arc<lifecycle_mcp::LocalSessionManager>,
+    pub mcp_http_rt: Mutex<McpHttpRuntime>,
 }
 
 impl AppState {
     pub fn new(ws: Arc<Workspace>) -> Self {
         let settings_path = home_dir().join(".lifecycle").join("settings.json");
-        let settings = std::fs::read_to_string(&settings_path)
+        let mut settings: Settings = std::fs::read_to_string(&settings_path)
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        if settings.mcp_http.bearer_token.trim().is_empty() {
+            settings.mcp_http.bearer_token = generate_token();
+        }
         Self {
             ws,
             settings: Mutex::new(settings),
             settings_path,
             port: 39517,
             mcp_sessions: Arc::new(lifecycle_mcp::LocalSessionManager::default()),
+            mcp_http_rt: Mutex::new(McpHttpRuntime::default()),
         }
     }
 
+    pub fn save_settings_file(&self, s: &Settings) -> lifecycle_core::Result<()> {
+        if let Some(parent) = self.settings_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(s).map_err(|e| Error::Other(e.to_string()))?;
+        std::fs::write(&self.settings_path, text)?;
+        Ok(())
+    }
 }
 
 fn home_dir() -> PathBuf {
@@ -152,9 +218,68 @@ where
     }
 }
 
+pub async fn mcp_http_guard(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let cfg = state.settings.lock().await.mcp_http.clone();
+    if !cfg.enabled {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": {"code": "DISABLED", "message": "Streamable HTTP MCP service is disabled"}})),
+        )
+            .into_response();
+    }
+    if cfg.remote_access {
+        if !cfg.bearer_token.trim().is_empty() {
+            let expected = format!("Bearer {}", cfg.bearer_token.trim());
+            let got = req
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if got != expected {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error": {"code": "UNAUTHORIZED", "message": "Invalid or missing Bearer token"}})),
+                )
+                    .into_response();
+            }
+        }
+        if !cfg.allowed_hosts.is_empty() {
+            let host = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let origin = req
+                .headers()
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let allowed = cfg.allowed_hosts.iter().any(|h| {
+                let h = h.trim();
+                !h.is_empty() && (host.eq_ignore_ascii_case(h) || origin.contains(h))
+            });
+            if !allowed {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error": {"code": "FORBIDDEN", "message": "Host or Origin not in allowed whitelist"}})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    next.run(req).await
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     let mcp_service =
         lifecycle_mcp::streamable_http_service(state.ws.clone(), state.mcp_sessions.clone());
+    let mcp_router = Router::new()
+        .nest_service("/mcp", mcp_service)
+        .layer(middleware::from_fn_with_state(state.clone(), mcp_http_guard));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/projects", get(list_projects))
@@ -178,6 +303,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/mcp", get(mcp_admin::info))
         .route("/api/mcp/connections", get(mcp_admin::connections))
         .route("/api/mcp/whitelist", put(mcp_admin::put_policy))
+        .route("/api/mcp/http-config", put(mcp_admin::put_http_config))
+        .route(
+            "/api/mcp/http-config/rotate-token",
+            post(mcp_admin::rotate_http_token),
+        )
         .route("/api/mcp/client-config", post(mcp_admin::client_config))
         .route("/api/diagnostics", get(get_diagnostics))
         .route("/api/open-editor", post(open_editor))
@@ -193,6 +323,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/groups/{id}/stop", post(stop_group))
         .route("/api/groups/{id}/restart", post(restart_group))
         .route("/api/projects/{project}/reload", post(reload_config))
+        .route("/api/projects/{project}/migrate", post(migrate_project_config))
         .route("/api/projects/{project}/config", get(get_config).put(save_config))
         .route("/api/projects/{project}/modules", get(list_modules))
         .route(
@@ -220,6 +351,18 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(cancel_compile),
         )
         .route(
+            "/api/projects/{project}/profiles/{profile}/actions/{action}",
+            post(run_action_profile),
+        )
+        .route(
+            "/api/projects/{project}/profiles/{profile}/open-output",
+            post(open_profile_output),
+        )
+        .route(
+            "/api/projects/{project}/profiles/{profile}/open-config",
+            post(open_profile_config),
+        )
+        .route(
             "/api/projects/{project}/profiles/{profile}/logs",
             get(get_logs),
         )
@@ -232,7 +375,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(clear_logs),
         )
         .route("/api/ports/release", post(release_port))
-        .nest_service("/mcp", mcp_service)
+        .merge(mcp_router)
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
@@ -270,9 +413,11 @@ async fn register_project(
         if !root.is_dir() {
             return Err(Error::Config(format!("not a directory: {}", root.display())));
         }
-        let toml_path = root.join("lifecycle.toml");
-        let generated = !toml_path.exists();
-        if generated {
+        let existing = lifecycle_core::yaml_config::resolve_project_config(&root);
+        let generated = existing.is_none();
+        let config_path = if let Some(p) = existing {
+            p
+        } else {
             let detected = lifecycle_core::detect::detect(&root);
             let name = body.name.clone().unwrap_or_else(|| {
                 root.file_name()
@@ -289,16 +434,16 @@ async fn register_project(
                     "cannot detect a start command for this directory; fill in the start command".into(),
                 ));
             }
-            let content = lifecycle_core::detect::render_toml(
+            lifecycle_core::yaml_config::init_yaml_project(
+                &root,
                 &name,
                 &detected,
                 body.port,
                 body.command.as_deref(),
-            );
-            std::fs::write(&toml_path, content)?;
-        }
-        let project = state.ws.register(&toml_path)?;
-        Ok(json!({"project": project, "path": toml_path, "generated": generated}))
+            )?
+        };
+        let project = state.ws.register(&config_path)?;
+        Ok(json!({"project": project, "path": config_path, "generated": generated}))
     })
     .await
 }
@@ -329,6 +474,8 @@ struct AddServiceBody {
     #[serde(default)]
     workdir: Option<String>,
     #[serde(default)]
+    output_dir: Option<String>,
+    #[serde(default)]
     ready_port: Option<u16>,
     #[serde(default)]
     ready_pattern: Option<String>,
@@ -336,6 +483,8 @@ struct AddServiceBody {
     ready_timeout_ms: Option<u64>,
     #[serde(default)]
     env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    actions: Option<BTreeMap<String, lifecycle_core::config::ActionConfig>>,
 }
 
 async fn add_service(
@@ -353,11 +502,18 @@ async fn add_service(
             let config = lifecycle_core::config::Config::load(&path)?;
 
             // Determine unique profile key
+            let is_yaml = lifecycle_core::yaml_config::is_yaml_project(&path);
             let name = if let Some(p) = body.profile.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 p.to_string()
             } else if let Some(svc) = body.service.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 let env = body.env_name.as_deref().unwrap_or("dev").trim();
-                if (env == "dev" || env == "default") && !config.profiles.contains_key(svc) {
+                if is_yaml {
+                    if env.is_empty() || env == "default" {
+                        svc.to_string()
+                    } else {
+                        format!("{svc}:{env}")
+                    }
+                } else if (env == "dev" || env == "default") && !config.profiles.contains_key(svc) {
                     svc.to_string()
                 } else {
                     format!("{svc}:{env}")
@@ -388,6 +544,7 @@ async fn add_service(
                 service: body.service.clone(),
                 env_name: body.env_name.clone(),
                 workdir: body.workdir.clone(),
+                output_dir: body.output_dir.clone(),
                 env: body.env.clone(),
                 start_command: Some(body.start_command.trim().to_string()),
                 fast_start_command: body.fast_start_command.filter(|s| !s.trim().is_empty()),
@@ -400,6 +557,7 @@ async fn add_service(
                 compile_partial: body.compile_partial.filter(|s| !s.trim().is_empty()).map(plain_compile),
                 compile_full: body.compile_full.filter(|s| !s.trim().is_empty()).map(plain_compile),
                 compile_package: body.compile_package.filter(|s| !s.trim().is_empty()).map(plain_compile),
+                actions: body.actions.clone(),
             };
             lifecycle_core::config::update_profile(&path, &name, &patch)?;
             engine.lock().await.reload_config()?;
@@ -443,6 +601,8 @@ struct UpdateServiceBody {
     #[serde(default)]
     workdir: Option<String>,
     #[serde(default)]
+    output_dir: Option<String>,
+    #[serde(default)]
     ready_port: Option<u16>,
     #[serde(default)]
     ready_pattern: Option<String>,
@@ -450,6 +610,8 @@ struct UpdateServiceBody {
     ready_timeout_ms: Option<u64>,
     #[serde(default)]
     env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    actions: Option<BTreeMap<String, lifecycle_core::config::ActionConfig>>,
 }
 
 async fn update_service_profile(
@@ -484,6 +646,7 @@ async fn update_service_profile(
                 service: body.service,
                 env_name: body.env_name,
                 workdir: body.workdir,
+                output_dir: body.output_dir,
                 env: body.env,
                 start_command: body.start_command.map(|c| c.trim().to_string()),
                 fast_start_command: body.fast_start_command.map(|c| c.trim().to_string()),
@@ -496,6 +659,7 @@ async fn update_service_profile(
                 compile_partial: body.compile_partial.map(plain_compile),
                 compile_full: body.compile_full.map(plain_compile),
                 compile_package: body.compile_package.map(plain_compile),
+                actions: body.actions,
             };
             lifecycle_core::config::update_profile(&path, &profile, &patch)?;
             engine.lock().await.reload_config()?;
@@ -668,8 +832,11 @@ async fn detect_project(Json(body): Json<DetectBody>) -> ApiResult {
     if !root.is_dir() {
         return Ok(Json(json!({ "exists": false, "is_dir": false })));
     }
-    let toml_path = root.join("lifecycle.toml");
-    let has_toml = toml_path.exists();
+    let existing = lifecycle_core::yaml_config::resolve_project_config(&root);
+    let has_toml = existing.is_some();
+    let format = existing
+        .as_deref()
+        .map(|p| if lifecycle_core::yaml_config::is_yaml_project(p) { "yaml" } else { "toml" });
     let name = root
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -679,6 +846,7 @@ async fn detect_project(Json(body): Json<DetectBody>) -> ApiResult {
         "exists": true,
         "name": name,
         "has_lifecycle_toml": has_toml,
+        "config_format": format,
         "kind": detected.kind,
         "start_command": detected.start_command,
         "port": detected.ready_port,
@@ -811,6 +979,21 @@ fn default_true() -> bool {
     true
 }
 
+async fn profile_display_meta(
+    state: &AppState,
+    project: &str,
+    profile: &str,
+) -> (Option<String>, Option<String>) {
+    let Ok(engine) = state.ws.engine(project) else {
+        return (None, None);
+    };
+    let mut guard = engine.lock().await;
+    match guard.status(profile) {
+        Ok(st) => (Some(st.service), Some(st.env_name)),
+        Err(_) => (None, None),
+    }
+}
+
 async fn start_profile(
     State(state): State<Arc<AppState>>,
     Path((project, profile)): Path<(String, String)>,
@@ -820,7 +1003,8 @@ async fn start_profile(
         wait: true,
         timeout_ms: None,
     });
-    traced(&state, "start_project", json!({"project": project, "profile": profile, "wait": body.wait, "timeout_ms": body.timeout_ms}), async {
+    let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
+    traced(&state, "start_project", json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "wait": body.wait, "timeout_ms": body.timeout_ms}), async {
         let engine = state.ws.engine(&project)?;
         let mut guard = engine.lock().await;
         let outcome = guard
@@ -850,7 +1034,8 @@ async fn stop_profile(
             b.0.timeout_ms
         }
     });
-    traced(&state, "stop_project", json!({"project": project, "profile": profile, "timeout_ms": timeout}), async {
+    let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
+    traced(&state, "stop_project", json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "timeout_ms": timeout}), async {
         let engine = state.ws.engine(&project)?;
         let mut guard = engine.lock().await;
         let outcome = guard.stop_with_timeout(&profile, timeout).await?;
@@ -876,7 +1061,8 @@ async fn restart_profile(
         recompile: false,
         wait: true,
     });
-    traced(&state, "restart_project", json!({"project": project, "profile": profile, "recompile": body.recompile, "wait": body.wait}), async {
+    let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
+    traced(&state, "restart_project", json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "recompile": body.recompile, "wait": body.wait}), async {
         let engine = state.ws.engine(&project)?;
         let mut guard = engine.lock().await;
         if body.recompile {
@@ -907,7 +1093,8 @@ async fn compile_profile(
     Path((project, profile)): Path<(String, String)>,
     Json(body): Json<CompileBody>,
 ) -> ApiResult {
-    traced(&state, "compile", json!({"project": project, "profile": profile, "kind": body.kind, "targets": body.targets}), async {
+    let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
+    traced(&state, "compile", json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "kind": body.kind, "targets": body.targets}), async {
         let kind = CompileKind::parse(&body.kind)?;
         let engine = state.ws.engine(&project)?;
         let mut run = {
@@ -931,12 +1118,98 @@ async fn cancel_compile(
     State(state): State<Arc<AppState>>,
     Path((project, profile)): Path<(String, String)>,
 ) -> ApiResult {
-    traced(&state, "cancel_compile", json!({"project": project, "profile": profile}), async {
+    let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
+    traced(&state, "cancel_compile", json!({"project": project, "service": service, "env_name": env_name, "profile": profile}), async {
         let engine = state.ws.engine(&project)?;
         let cancelled = engine.lock().await.cancel_compile(&profile)?;
         Ok(json!({"cancelled": cancelled}))
     })
     .await
+}
+
+async fn run_action_profile(
+    State(state): State<Arc<AppState>>,
+    Path((project, profile, action)): Path<(String, String, String)>,
+) -> ApiResult {
+    let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
+    traced(
+        &state,
+        "run_action",
+        json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "action": action}),
+        async {
+            let engine = state.ws.engine(&project)?;
+            let mut run = {
+                let mut guard = engine.lock().await;
+                guard.action_begin(&profile, &action, Arc::new(tokio::sync::Notify::new()))?
+            };
+            let output = match lifecycle_core::engine::Engine::compile_wait(&mut run).await {
+                Ok(o) => o,
+                Err(e) => {
+                    engine.lock().await.compile_abort(run);
+                    return Err(e);
+                }
+            };
+            let result = engine.lock().await.compile_end(run, output)?;
+            Ok(result)
+        },
+    )
+    .await
+}
+
+fn open_in_file_manager(path: &std::path::Path) -> Result<(), Error> {
+    if !path.exists() {
+        return Err(Error::NotFound(format!("path not found: {}", path.display())));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if path.is_file() {
+            cmd.arg("-R").arg(path);
+        } else {
+            cmd.arg(path);
+        }
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if path.is_file() {
+            cmd.arg(format!("/select,{}", path.display()));
+        } else {
+            cmd.arg(path);
+        }
+        let _ = cmd.spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let target = if path.is_file() {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+    Ok(())
+}
+
+async fn open_profile_output(
+    State(state): State<Arc<AppState>>,
+    Path((project, profile)): Path<(String, String)>,
+) -> ApiResult {
+    let engine = state.ws.engine(&project)?;
+    let dir = engine.lock().await.resolve_output_dir(&profile)?;
+    open_in_file_manager(&dir)?;
+    Ok(Json(json!({"ok": true, "path": dir})))
+}
+
+async fn open_profile_config(
+    State(state): State<Arc<AppState>>,
+    Path((project, profile)): Path<(String, String)>,
+) -> ApiResult {
+    let engine = state.ws.engine(&project)?;
+    let cfg_file = engine.lock().await.profile_config_path(&profile);
+    open_in_file_manager(&cfg_file)?;
+    Ok(Json(json!({"ok": true, "path": cfg_file})))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1088,19 +1361,59 @@ async fn list_modules(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+struct GetConfigQuery {
+    file: Option<String>,
+}
+
 async fn get_config(
     State(state): State<Arc<AppState>>,
     Path(project): Path<String>,
+    Query(q): Query<GetConfigQuery>,
 ) -> ApiResult {
     let engine = state.ws.engine(&project)?;
-    let path = engine.lock().await.config_path().to_path_buf();
-    let content = std::fs::read_to_string(&path)?;
-    Ok(Json(json!({"path": path, "content": content})))
+    let cfg_path = engine.lock().await.config_path().to_path_buf();
+    let is_yaml = lifecycle_core::yaml_config::is_yaml_project(&cfg_path);
+    let files = lifecycle_core::yaml_config::list_config_files(&cfg_path)?;
+
+    let (active_rel, active_path) = if is_yaml {
+        if let Some(rel) = q.file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let resolved = lifecycle_core::yaml_config::resolve_yaml_rel(&cfg_path, rel)?;
+            (rel.to_string(), resolved)
+        } else {
+            let rel = cfg_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("project.yaml")
+                .to_string();
+            (rel, cfg_path.clone())
+        }
+    } else {
+        let rel = cfg_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("lifecycle.toml")
+            .to_string();
+        (rel, cfg_path.clone())
+    };
+
+    let content = std::fs::read_to_string(&active_path)?;
+    Ok(Json(json!({
+        "path": active_path,
+        "project_path": cfg_path,
+        "file": active_rel,
+        "format": if is_yaml { "yaml" } else { "toml" },
+        "can_migrate": !is_yaml,
+        "files": files,
+        "content": content,
+    })))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SaveConfigBody {
     content: String,
+    #[serde(default)]
+    file: Option<String>,
 }
 
 async fn save_config(
@@ -1111,21 +1424,55 @@ async fn save_config(
     traced(
         &state,
         "save_config",
-        json!({"project": project, "bytes": body.content.len()}),
+        json!({"project": project, "file": body.file, "bytes": body.content.len()}),
         async {
-            // 先整份解析+校验（含 workdir confinement），失败则不落盘
-            lifecycle_core::config::parse_config(&body.content)?;
             let engine = state.ws.engine(&project)?;
             let path = engine.lock().await.config_path().to_path_buf();
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let tmp = path.with_extension("toml.tmp");
-            std::fs::write(&tmp, &body.content)?;
-            std::fs::rename(&tmp, &path)?;
+            let saved_path = if lifecycle_core::yaml_config::is_yaml_project(&path) {
+                let rel = body
+                    .file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("project.yaml");
+                lifecycle_core::yaml_config::save_yaml_file(&path, rel, &body.content)?
+            } else {
+                // 先整份解析+校验（含 workdir confinement），失败则不落盘
+                lifecycle_core::config::parse_config(&body.content)?;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let tmp = path.with_extension("toml.tmp");
+                std::fs::write(&tmp, &body.content)?;
+                std::fs::rename(&tmp, &path)?;
+                path
+            };
             engine.lock().await.reload_config()?;
             state.ws.forget_hub(&project);
-            Ok(json!({"ok": true, "path": path}))
+            Ok(json!({"ok": true, "path": saved_path}))
+        },
+    )
+    .await
+}
+
+async fn migrate_project_config(
+    State(state): State<Arc<AppState>>,
+    Path(project): Path<String>,
+) -> ApiResult {
+    traced(
+        &state,
+        "migrate_project_config",
+        json!({"project": project}),
+        async {
+            let engine = state.ws.engine(&project)?;
+            let old_path = engine.lock().await.config_path().to_path_buf();
+            if lifecycle_core::yaml_config::is_yaml_project(&old_path) {
+                return Ok(json!({"ok": true, "already_yaml": true, "path": old_path}));
+            }
+            let yaml_path = lifecycle_core::yaml_config::migrate_toml_to_yaml(&old_path)?;
+            state.ws.remove(&project)?;
+            let reg_name = state.ws.register(&yaml_path)?;
+            Ok(json!({"ok": true, "project": reg_name, "path": yaml_path}))
         },
     )
     .await
@@ -1499,6 +1846,7 @@ pub async fn serve(ws: Arc<Workspace>, port: u16) -> anyhow::Result<()> {
     let mut state = AppState::new(ws);
     state.port = port;
     let state = Arc::new(state);
+    mcp_admin::apply_http_config(&state).await;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!("lifecycle-http listening on 127.0.0.1:{port}");
     axum::serve(listener, router(state)).await?;
