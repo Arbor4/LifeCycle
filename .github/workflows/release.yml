@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Verify version consistency
+        id: ver
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const cargo = fs.readFileSync('Cargo.toml', 'utf8');
+          const workspaceVersion = cargo.match(/^\[workspace\.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
+          const tauriVersion = JSON.parse(fs.readFileSync('crates/lifecycle-app/tauri.conf.json', 'utf8')).version;
+          const uiVersion = JSON.parse(fs.readFileSync('ui/package.json', 'utf8')).version;
+          const versions = [workspaceVersion, tauriVersion, uiVersion];
+
+          if (versions.some(v => !v) || versions.some(v => v !== workspaceVersion)) {
+            throw new Error(`Version mismatch: Cargo=${workspaceVersion}, Tauri=${tauriVersion}, UI=${uiVersion}`);
+          }
+          const expectedTag = `v${workspaceVersion}`;
+          if (process.env.EVENT_NAME === 'push' && process.env.REF_NAME !== expectedTag) {
+            throw new Error(`Tag ${process.env.REF_NAME} must match version ${expectedTag}`);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${workspaceVersion}\ntag=${expectedTag}\n`);
+          NODE
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev
+
+      - name: Build frontend
+        run: |
+          npm ci --prefix ui
+          npm --prefix ui run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+  publish:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+          - platform: ubuntu-22.04
+          - platform: windows-latest
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            file \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            patchelf
+
+      - name: Build frontend
+        run: |
+          npm ci --prefix ui
+          npm --prefix ui run build
+
+      - name: Build and publish Tauri release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: crates/lifecycle-app
+          tagName: ${{ needs.verify.outputs.tag }}
+          releaseName: LifeCycle ${{ needs.verify.outputs.tag }}
+          releaseBody: |
+            ## LifeCycle ${{ needs.verify.outputs.tag }}
+
+            ### Highlights
+            - `.lifecycle/` multi-service, multi-environment YAML configuration (`service.yaml` + `service-<env>.yaml`) with deep merge and one-click migration from `lifecycle.toml`
+            - Extensible custom build/lifecycle/plugin `actions` (unlimited tasks, grouped menu, MCP `configure_service` & `run_action`)
+            - Streamable HTTP MCP service toggle, remote access toggle (Bearer Token rotation + Host/Origin whitelist), and Antigravity / DeepSeek Harness stdio templates
+            - Refined responsive UI layout with quick "Open Output Folder" & "Open Config File" buttons
+          releaseDraft: false
+          prerelease: false
+          args: --features custom-protocol --config '{"build":{"beforeBuildCommand":""}}'

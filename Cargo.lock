@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "lifecycle-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "lifecycle-core",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "lifecycle-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "lifecycle-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "regex",
@@ -2290,7 +2290,7 @@ dependencies = [
 
 [[package]]
 name = "lifecycle-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "lifecycle-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
