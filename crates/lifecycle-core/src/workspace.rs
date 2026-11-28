@@ -49,7 +49,7 @@ pub struct Workspace {
     console: bool,
     from_registry: Mutex<HashSet<String>>,
     registry_errors: Mutex<HashSet<PathBuf>>,
-    mtimes: Mutex<HashMap<PathBuf, (u64, std::time::SystemTime)>>,
+    mtimes: Mutex<HashMap<PathBuf, u64>>,
 }
 
 fn home() -> PathBuf {

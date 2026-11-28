@@ -582,15 +582,21 @@ pub fn load_yaml_project(project_yaml_path: &Path) -> Result<Config> {
     load_yaml_project_inner(project_yaml_path, None)
 }
 
-/// Compute a change-detection fingerprint across `project.yaml` and all files under `.lifecycle/services/`.
-pub fn config_fingerprint(config_path: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = std::fs::metadata(config_path).ok()?;
-    let mut latest = meta.modified().ok()?;
-    let mut count: u64 = 1;
+/// Compute a deterministic content fingerprint across `project.yaml` (or `lifecycle.toml`)
+/// and all files under `.lifecycle/services/`, immune to coarse filesystem mtime granularity.
+pub fn config_fingerprint(config_path: &Path) -> Option<u64> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let main_bytes = std::fs::read(config_path).ok()?;
+    let mut hasher = DefaultHasher::new();
+    config_path.hash(&mut hasher);
+    main_bytes.hash(&mut hasher);
 
     if is_yaml_project(config_path) {
         let services_dir = lifecycle_dir(config_path).join("services");
         if services_dir.is_dir() {
+            let mut paths = Vec::new();
             if let Ok(entries) = std::fs::read_dir(&services_dir) {
                 for entry in entries.flatten() {
                     let p = entry.path();
@@ -599,30 +605,26 @@ pub fn config_fingerprint(config_path: &Path) -> Option<(u64, std::time::SystemT
                             for f in sub.flatten() {
                                 let fp = f.path();
                                 if is_yaml_file(&fp) {
-                                    count += 1;
-                                    if let Ok(m) = std::fs::metadata(&fp).and_then(|m| m.modified())
-                                    {
-                                        if m > latest {
-                                            latest = m;
-                                        }
-                                    }
+                                    paths.push(fp);
                                 }
                             }
                         }
                     } else if is_yaml_file(&p) {
-                        count += 1;
-                        if let Ok(m) = std::fs::metadata(&p).and_then(|m| m.modified()) {
-                            if m > latest {
-                                latest = m;
-                            }
-                        }
+                        paths.push(p);
                     }
+                }
+            }
+            paths.sort();
+            for fp in paths {
+                fp.hash(&mut hasher);
+                if let Ok(bytes) = std::fs::read(&fp) {
+                    bytes.hash(&mut hasher);
                 }
             }
         }
     }
 
-    Some((count, latest))
+    Some(hasher.finish())
 }
 
 /// List all editable config files belonging to a project.
