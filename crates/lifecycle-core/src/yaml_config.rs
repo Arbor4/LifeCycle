@@ -11,10 +11,14 @@ use crate::detect::Detected;
 use crate::engine::parse_service_and_env;
 use crate::error::{Error, Result};
 
-/// Project-level YAML file: `<root>/.lifecycle/project.yaml`.
+/// Project-level YAML file: `~/.lifecycle/projects/<slug>/project.yaml`
+/// (also supports legacy `<root>/.lifecycle/project.yaml`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YamlProjectFile {
     pub name: String,
+    /// Actual project root directory when stored centrally inside `~/.lifecycle/projects/<slug>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs: Option<YamlLogsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,7 +154,19 @@ impl YamlCompileLayer {
     }
 }
 
-/// True when `path` points to a YAML project config (e.g., `.lifecycle/project.yaml`).
+fn home_dir() -> PathBuf {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Central storage directory for all managed projects: `~/.lifecycle/projects`.
+pub fn central_projects_dir() -> PathBuf {
+    home_dir().join(".lifecycle").join("projects")
+}
+
+/// True when `path` points to a YAML project config (`project.yaml` / `.yml`).
 pub fn is_yaml_project(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
@@ -158,9 +174,111 @@ pub fn is_yaml_project(path: &Path) -> bool {
     )
 }
 
+/// True when `config_path` is stored centrally under `~/.lifecycle/projects/` (or declares `root:`).
+pub fn is_central_yaml(config_path: &Path) -> bool {
+    if !is_yaml_project(config_path) {
+        return false;
+    }
+    let central = central_projects_dir();
+    if config_path.starts_with(&central) {
+        return true;
+    }
+    if let Ok(text) = std::fs::read_to_string(config_path) {
+        if let Ok(proj) = serde_yaml::from_str::<YamlProjectFile>(&text) {
+            return proj.root.as_deref().is_some_and(|r| !r.trim().is_empty());
+        }
+    }
+    false
+}
+
+fn sanitize_slug(name: &str) -> String {
+    let mut s: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    s = s.trim_matches(['-', '.']).to_string();
+    if s.is_empty() {
+        "project".into()
+    } else {
+        s
+    }
+}
+
+fn pick_unique_project_dir(base_dir: &Path, name: &str, target_root: &Path) -> PathBuf {
+    let target_canon = std::fs::canonicalize(target_root).unwrap_or_else(|_| target_root.to_path_buf());
+    let slug = sanitize_slug(name);
+    let first = base_dir.join(&slug);
+    if !first.exists() {
+        return first;
+    }
+    // Reuse if it already points to the same root
+    if let Ok(text) = std::fs::read_to_string(first.join("project.yaml")) {
+        if let Ok(proj) = serde_yaml::from_str::<YamlProjectFile>(&text) {
+            if let Some(r) = proj.root {
+                let r_canon = std::fs::canonicalize(&r).unwrap_or_else(|_| PathBuf::from(&r));
+                if r_canon == target_canon {
+                    return first;
+                }
+            }
+        }
+    }
+    for i in 2..=999 {
+        let cand = base_dir.join(format!("{slug}-{i}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    base_dir.join(format!("{slug}-{}", crate::process::now_ms()))
+}
+
+/// Find an existing central `~/.lifecycle/projects/<slug>/project.yaml` matching `root`.
+pub fn find_central_project_for_root(root: &Path) -> Option<PathBuf> {
+    let target = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = central_projects_dir();
+    if !base.is_dir() {
+        return None;
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(&base)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    entries.sort();
+    for dir in entries {
+        for fname in ["project.yaml", "project.yml"] {
+            let p = dir.join(fname);
+            if !p.is_file() {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                if let Ok(proj) = serde_yaml::from_str::<YamlProjectFile>(&text) {
+                    if let Some(r) = proj.root {
+                        let r_canon = std::fs::canonicalize(&r).unwrap_or_else(|_| PathBuf::from(&r));
+                        if r_canon == target {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Given a project root directory, find the preferred config file:
-/// `.lifecycle/project.yaml` -> `.lifecycle/project.yml` -> `lifecycle.toml`.
+/// `~/.lifecycle/projects/<slug>/project.yaml` -> `<root>/.lifecycle/project.yaml` -> `<root>/lifecycle.toml`.
 pub fn resolve_project_config(root: &Path) -> Option<PathBuf> {
+    if let Some(p) = find_central_project_for_root(root) {
+        return Some(p);
+    }
     let lc = root.join(".lifecycle");
     for name in ["project.yaml", "project.yml"] {
         let p = lc.join(name);
@@ -568,7 +686,10 @@ fn load_yaml_project_inner(
     }
 
     let config = Config {
-        project: Project { name: proj.name },
+        project: Project {
+            name: proj.name,
+            root: proj.root,
+        },
         profiles,
         logs,
         process,
@@ -1178,7 +1299,8 @@ pub fn yaml_rename_service(
     Ok(())
 }
 
-/// Initialize a brand-new `.lifecycle/` YAML project directory for a newly registered folder.
+/// Initialize a brand-new YAML project centrally under `~/.lifecycle/projects/<slug>/`
+/// so the managed project directory stays completely clean (zero files added to the repo).
 pub fn init_yaml_project(
     root: &Path,
     name: &str,
@@ -1186,10 +1308,23 @@ pub fn init_yaml_project(
     port_override: Option<u16>,
     command_override: Option<&str>,
 ) -> Result<PathBuf> {
-    let lc_dir = root.join(".lifecycle");
+    init_yaml_project_at(&central_projects_dir(), root, name, d, port_override, command_override)
+}
+
+pub fn init_yaml_project_at(
+    central_base: &Path,
+    root: &Path,
+    name: &str,
+    d: &Detected,
+    port_override: Option<u16>,
+    command_override: Option<&str>,
+) -> Result<PathBuf> {
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let lc_dir = pick_unique_project_dir(central_base, name, &canonical_root);
     let project_yaml = lc_dir.join("project.yaml");
     let proj = YamlProjectFile {
         name: name.to_string(),
+        root: Some(canonical_root.to_string_lossy().into_owned()),
         logs: None,
         process: None,
         defaults: None,
@@ -1295,19 +1430,30 @@ fn profile_to_layer(p: &Profile) -> YamlServiceLayer {
     }
 }
 
-/// Migrate a legacy single-file `lifecycle.toml` into `<root>/.lifecycle/` YAML structure.
-/// Backs up the old `lifecycle.toml` to `lifecycle.toml.bak` after verifying the new config loads cleanly.
-pub fn migrate_toml_to_yaml(toml_path: &Path) -> Result<PathBuf> {
-    if is_yaml_project(toml_path) {
-        return Ok(toml_path.to_path_buf());
+/// Migrate an in-repo `lifecycle.toml` or `<root>/.lifecycle/project.yaml`
+/// into central `~/.lifecycle/projects/<slug>/` so the project repo stays clean.
+pub fn migrate_toml_to_yaml(old_path: &Path) -> Result<PathBuf> {
+    migrate_to_central_at(&central_projects_dir(), old_path)
+}
+
+pub fn migrate_to_central_at(central_base: &Path, old_path: &Path) -> Result<PathBuf> {
+    if is_central_yaml(old_path) {
+        return Ok(old_path.to_path_buf());
     }
-    let cfg = Config::load(toml_path)?;
-    let root = project_root(toml_path);
-    let lc_dir = root.join(".lifecycle");
+    let cfg = Config::load(old_path)?;
+    let root = cfg
+        .project
+        .root
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| project_root(old_path));
+    let canonical_root = std::fs::canonicalize(&root).unwrap_or(root);
+    let lc_dir = pick_unique_project_dir(central_base, &cfg.project.name, &canonical_root);
     let project_yaml = lc_dir.join("project.yaml");
 
     let proj = YamlProjectFile {
         name: cfg.project.name.clone(),
+        root: Some(canonical_root.to_string_lossy().into_owned()),
         logs: if cfg.logs.buffer_lines != 5000
             || cfg.logs.dir != ".lifecycle/logs"
             || !cfg.logs.color
@@ -1341,7 +1487,6 @@ pub fn migrate_toml_to_yaml(toml_path: &Path) -> Result<PathBuf> {
 
     for (svc, entries) in by_service {
         let svc_dir = lc_dir.join("services").join(&svc);
-        // Use the first profile as the base template, keeping ready_port & env in the env file
         let mut base = profile_to_layer(&entries[0].1);
         base.env.clear();
         if let Some(s) = &mut base.start {
@@ -1357,11 +1502,17 @@ pub fn migrate_toml_to_yaml(toml_path: &Path) -> Result<PathBuf> {
         }
     }
 
-    // Verify new YAML structure loads & validates before backing up lifecycle.toml
+    // Verify new central YAML structure loads & validates before cleaning up old in-repo config
     load_yaml_project(&project_yaml)?;
-    let backup = toml_path.with_extension("toml.bak");
-    if toml_path.is_file() {
-        let _ = std::fs::rename(toml_path, backup);
+    if is_yaml_project(old_path) {
+        let old_lc = lifecycle_dir(old_path);
+        if old_lc.file_name().and_then(|n| n.to_str()) == Some(".lifecycle") && old_lc != lc_dir {
+            let _ = std::fs::remove_file(old_path);
+            let _ = std::fs::remove_dir_all(old_lc.join("services"));
+        }
+    } else if old_path.is_file() {
+        let backup = old_path.with_extension("toml.bak");
+        let _ = std::fs::rename(old_path, backup);
     }
     Ok(project_yaml)
 }
@@ -1441,9 +1592,12 @@ start:
     }
 
     #[test]
-    fn migrates_legacy_toml_to_yaml_cleanly() {
+    fn migrates_legacy_toml_to_central_yaml_cleanly() {
         let tmp = tempfile::tempdir().unwrap();
-        let toml_path = tmp.path().join("lifecycle.toml");
+        let repo = tmp.path().join("repo");
+        let central = tmp.path().join("central-projects");
+        std::fs::create_dir_all(&repo).unwrap();
+        let toml_path = repo.join("lifecycle.toml");
         std::fs::write(
             &toml_path,
             r#"
@@ -1466,13 +1620,20 @@ parser = "cargo"
         )
         .unwrap();
 
-        let yaml_path = migrate_toml_to_yaml(&toml_path).unwrap();
+        let yaml_path = migrate_to_central_at(&central, &toml_path).unwrap();
         assert!(yaml_path.is_file());
+        assert!(yaml_path.starts_with(&central));
+        assert!(!repo.join(".lifecycle").exists());
         assert!(!toml_path.exists());
-        assert!(tmp.path().join("lifecycle.toml.bak").is_file());
+        assert!(repo.join("lifecycle.toml.bak").is_file());
 
         let cfg = load_yaml_project(&yaml_path).unwrap();
         assert_eq!(cfg.project.name, "Demo");
+        let paths = crate::config::ProjectPaths::new(&yaml_path, &cfg);
+        assert_eq!(paths.root, std::fs::canonicalize(&repo).unwrap());
+        assert!(paths.log_dir.starts_with(&central));
+        assert!(paths.state_file.starts_with(&central));
+        assert!(paths.builds_file().starts_with(&central));
         let p = cfg.profile("desktop:dev").unwrap();
         assert_eq!(p.service.as_deref(), Some("desktop"));
         assert_eq!(p.env_name.as_deref(), Some("dev"));

@@ -91,6 +91,7 @@ fn main() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -230,14 +231,31 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 关闭按钮 = 最小化到托盘，进程与编译不受影响。
+            // 关闭按钮 = 隐藏到后台/托盘，进程与编译不受影响。
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let _ = window.hide();
                 api.prevent_close();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("启动 LifeCycle 失败");
+        .build(tauri::generate_context!())
+        .expect("启动 LifeCycle 失败")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                if !has_visible_windows {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+            }
+            let _ = (app, event);
+        });
 }
 
 fn dirs_settings_path() -> PathBuf {

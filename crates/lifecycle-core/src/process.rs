@@ -668,6 +668,7 @@ ready_timeout_ms = 5000
         }
         let paths = ProjectPaths {
             root: dir.path().to_path_buf(),
+            data_dir: dir.path().to_path_buf(),
             log_dir: dir.path().join("logs"),
             state_file: dir.path().join("state.json"),
         };

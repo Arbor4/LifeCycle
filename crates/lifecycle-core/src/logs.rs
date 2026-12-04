@@ -69,7 +69,8 @@ impl LogHub {
     }
 
     pub fn path(&self, profile: &str, source: &str) -> PathBuf {
-        self.dir.join(format!("{profile}-{source}.log"))
+        let safe = crate::config::sanitize_profile_filename(profile);
+        self.dir.join(format!("{safe}-{source}.log"))
     }
 
     /// Last `lines` lines of the file, optionally regex-filtered.
@@ -301,5 +302,19 @@ mod tests {
         assert_eq!(page.lines.len(), 1);
         assert_eq!(page.lines[0].text, "new");
         assert_eq!(hub.clear("default", "missing").unwrap(), 0);
+    }
+
+    #[test]
+    fn colon_profile_matches_project_paths_log_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = LogHub::new(dir.path());
+        let paths = crate::config::ProjectPaths {
+            root: dir.path().to_path_buf(),
+            data_dir: dir.path().to_path_buf(),
+            log_dir: dir.path().to_path_buf(),
+            state_file: dir.path().join("state.json"),
+        };
+        assert_eq!(hub.path("app:dev", "build"), paths.log_file("app:dev", "build"));
+        assert_eq!(hub.path("app:dev", "run"), paths.log_file("app:dev", "run"));
     }
 }

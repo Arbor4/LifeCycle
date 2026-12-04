@@ -388,7 +388,8 @@ async fn list_projects(State(state): State<Arc<AppState>>) -> ApiResult {
             let mut guard = engine.lock().await;
             let statuses = guard.list()?;
             let path = guard.config_path().to_path_buf();
-            out.push(json!({"project": name, "path": path, "profiles": statuses}));
+            let root = guard.project_root().to_path_buf();
+            out.push(json!({"project": name, "path": path, "root": root, "profiles": statuses}));
         }
         Ok(out)
     })
@@ -1398,12 +1399,14 @@ async fn get_config(
     };
 
     let content = std::fs::read_to_string(&active_path)?;
+    let is_central = lifecycle_core::yaml_config::is_central_yaml(&cfg_path);
     Ok(Json(json!({
         "path": active_path,
         "project_path": cfg_path,
         "file": active_rel,
         "format": if is_yaml { "yaml" } else { "toml" },
-        "can_migrate": !is_yaml,
+        "is_central": is_central,
+        "can_migrate": !is_central,
         "files": files,
         "content": content,
     })))
@@ -1466,8 +1469,8 @@ async fn migrate_project_config(
         async {
             let engine = state.ws.engine(&project)?;
             let old_path = engine.lock().await.config_path().to_path_buf();
-            if lifecycle_core::yaml_config::is_yaml_project(&old_path) {
-                return Ok(json!({"ok": true, "already_yaml": true, "path": old_path}));
+            if lifecycle_core::yaml_config::is_central_yaml(&old_path) {
+                return Ok(json!({"ok": true, "already_central": true, "path": old_path}));
             }
             let yaml_path = lifecycle_core::yaml_config::migrate_toml_to_yaml(&old_path)?;
             state.ws.remove(&project)?;

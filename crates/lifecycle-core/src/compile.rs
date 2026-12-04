@@ -104,7 +104,8 @@ pub struct CompileOutput {
 /// Cross-process compile mutex via lock file; stale locks (dead owner pid) are cleaned.
 pub fn acquire_lock(lock_dir: &Path, profile: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(lock_dir)?;
-    let path = lock_dir.join(format!("compile-{profile}.lock"));
+    let safe = crate::config::sanitize_profile_filename(profile);
+    let path = lock_dir.join(format!("compile-{safe}.lock"));
     if let Ok(text) = std::fs::read_to_string(&path) {
         if let Ok(pid) = text.trim().parse::<u32>() {
             if process::is_alive(pid) {

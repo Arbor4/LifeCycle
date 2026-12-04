@@ -159,7 +159,7 @@ export default function ConfigPanel({ project, profile, current, onRefresh, onRu
     setMigrating(true);
     try {
       await api(`/api/projects/${encodeURIComponent(project)}/migrate`, { method: "POST" });
-      pushToast(t("已迁移至 .lifecycle/ YAML 多环境配置（旧文件已备份为 lifecycle.toml.bak）"), { kind: "success" });
+      pushToast(t("已迁移至 ~/.lifecycle/projects/ 统一托管（不再污染项目目录）"), { kind: "success" });
       await onRefresh();
       await loadConfig();
     } catch (e) {
@@ -710,10 +710,10 @@ export default function ConfigPanel({ project, profile, current, onRefresh, onRu
                   className="btn btn-sm btn-soft-blu flex items-center gap-1"
                   disabled={migrating}
                   onClick={handleMigrate}
-                  title={t("拆分为 .lifecycle/services/<服务>/service[-<环境>].yaml")}
+                  title={t("迁移至 ~/.lifecycle/projects/<项目>/services/<服务>/service[-<环境>].yaml，不污染项目仓库")}
                 >
                   {migrating ? <span className="spinner" /> : <Icon name="sparkles" size={12} />}
-                  <span>{t("迁移至 YAML 目录")}</span>
+                  <span>{t("迁移至 ~/.lifecycle")}</span>
                 </button>
               )}
               {rawEdit && rawDraft !== cfg.content && (

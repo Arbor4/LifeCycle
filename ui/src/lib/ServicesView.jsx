@@ -86,11 +86,13 @@ export default function ServicesView({
     () => (selectedProject ? projects.find((p) => p.project === selectedProject) ?? null : null),
     [projects, selectedProject]
   );
-  const currentProjDir = currentProj?.path
-    ? String(currentProj.path)
-        .replace(/\/\.lifecycle\/project\.ya?ml$/, "")
-        .replace(/\/lifecycle\.toml$/, "")
-    : "";
+  const currentProjDir = currentProj?.root
+    ? String(currentProj.root)
+    : currentProj?.path
+      ? String(currentProj.path)
+          .replace(/\/\.lifecycle\/project\.ya?ml$/, "")
+          .replace(/\/lifecycle\.toml$/, "")
+      : "";
 
   async function copyProjPath(path) {
     if (!path) return;

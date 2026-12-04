@@ -23,6 +23,9 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub name: String,
+    /// Actual project root directory when config lives centrally in `~/.lifecycle/projects/<slug>/`.
+    #[serde(default)]
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -688,24 +691,66 @@ pub fn rename_service(path: &Path, old_service: &str, new_service: &str) -> Resu
     Ok(())
 }
 
-/// Paths derived from a config file location; everything resolves against the project root.
+/// Paths derived from a config file location; project commands run under `root`,
+/// while LifeCycle runtime state/logs/locks live under `data_dir` (`~/.lifecycle/projects/<slug>`
+/// for central configs, or `<root>/.lifecycle` for legacy in-repo configs).
 #[derive(Debug, Clone)]
 pub struct ProjectPaths {
     pub root: PathBuf,
+    pub data_dir: PathBuf,
     pub log_dir: PathBuf,
     pub state_file: PathBuf,
 }
 
+/// Sanitize a profile key (e.g. `app:dev`, `svc/prod`) for cross-platform safe filenames.
+pub fn sanitize_profile_filename(profile: &str) -> String {
+    profile.replace([':', '/', '\\'], "-")
+}
+
 impl ProjectPaths {
     pub fn new(config_path: &Path, config: &Config) -> Self {
-        let root = crate::yaml_config::project_root(config_path);
-        let log_dir = root.join(&config.logs.dir);
-        let state_file = root.join(".lifecycle").join("state.json");
+        let central_root = config
+            .project
+            .root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        let (root, data_dir) = if let Some(explicit_root) = central_root {
+            let cfg_dir = crate::yaml_config::lifecycle_dir(config_path);
+            (explicit_root, cfg_dir)
+        } else {
+            let r = crate::yaml_config::project_root(config_path);
+            let d = r.join(".lifecycle");
+            (r, d)
+        };
+
+        let log_dir = if config.project.root.is_some() && config.logs.dir == ".lifecycle/logs" {
+            data_dir.join("logs")
+        } else {
+            let p = Path::new(&config.logs.dir);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            }
+        };
+        let state_file = data_dir.join("state.json");
         Self {
             root,
+            data_dir,
             log_dir,
             state_file,
         }
+    }
+
+    pub fn builds_file(&self) -> PathBuf {
+        self.data_dir.join("builds.json")
+    }
+
+    pub fn lock_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     pub fn workdir(&self, profile: &Profile) -> PathBuf {
@@ -713,7 +758,7 @@ impl ProjectPaths {
     }
 
     pub fn log_file(&self, profile: &str, source: &str) -> PathBuf {
-        let safe = profile.replace([':', '/', '\\'], "-");
+        let safe = sanitize_profile_filename(profile);
         self.log_dir.join(format!("{safe}-{source}.log"))
     }
 }

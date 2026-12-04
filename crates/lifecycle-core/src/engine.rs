@@ -72,7 +72,7 @@ impl Engine {
         let paths = ProjectPaths::new(config_path, &config);
         let store = StateStore::new(&paths.state_file);
         let hub = LogHub::new(&paths.log_dir);
-        let builds_path = paths.root.join(".lifecycle").join("builds.json");
+        let builds_path = paths.builds_file();
         Ok(Self {
             config_path: config_path.to_path_buf(),
             config,
@@ -89,11 +89,17 @@ impl Engine {
         self.config = Config::load(&self.config_path)?;
         self.paths = ProjectPaths::new(&self.config_path, &self.config);
         self.hub = LogHub::new(&self.paths.log_dir);
+        self.store = StateStore::new(&self.paths.state_file);
+        self.builds_path = self.paths.builds_file();
         Ok(())
     }
 
     pub fn project_name(&self) -> &str {
         &self.config.project.name
+    }
+
+    pub fn project_root(&self) -> &Path {
+        &self.paths.root
     }
 
     pub fn config_path(&self) -> &Path {
@@ -200,7 +206,7 @@ impl Engine {
         if self.compiling.contains_key(profile) {
             return Err(Error::Busy(format!("profile '{profile}' is already compiling")));
         }
-        let lock = compile::acquire_lock(&self.paths.root.join(".lifecycle"), profile)?;
+        let lock = compile::acquire_lock(self.paths.lock_dir(), profile)?;
 
         let spawned = compile::spawn_compile(
             &command,
@@ -378,7 +384,7 @@ impl Engine {
         if self.compiling.contains_key(profile) {
             return Err(Error::Busy(format!("profile '{profile}' is already compiling")));
         }
-        let lock = compile::acquire_lock(&self.paths.root.join(".lifecycle"), profile)?;
+        let lock = compile::acquire_lock(self.paths.lock_dir(), profile)?;
 
         let spawned = compile::spawn_compile(
             &command,

@@ -881,7 +881,7 @@ impl LifeCycleServer {
         .await
     }
 
-    #[tool(description = "【配置服务与可扩展任务】核心配置工具！在 .lifecycle/services/<svc>/service[-<env>].yaml（或 lifecycle.toml）中配置服务的完整生命周期（热重载生效）。\n固定高频控制：\n- start_command / fast_start_command / stop_command / restart_command\n- compile_quick / compile_partial / compile_full / compile_package\n- output_dir: 打包产物/安装包输出目录（供界面一键打开文件夹）\n无限扩展构建/插件任务：\n- actions: 任意数量的自定义任务映射（如 Maven Lifecycle 的 clean/validate/test/verify/install/deploy、Plugins 目标、npm scripts、cargo test/clippy），每项可传命令字符串或 { command, label?, group?, parser?, timeout_ms?, description? }，空命令删除对应任务。")]
+    #[tool(description = "【配置服务与可扩展任务】核心配置工具！在 ~/.lifecycle/projects/<project>/services/<svc>/service[-<env>].yaml（集中托管，不污染项目目录）中配置服务的完整生命周期（热重载生效）。\n固定高频控制：\n- start_command / fast_start_command / stop_command / restart_command\n- compile_quick / compile_partial / compile_full / compile_package\n- output_dir: 打包产物/安装包输出目录（供界面一键打开文件夹）\n无限扩展构建/插件任务：\n- actions: 任意数量的自定义任务映射（如 Maven Lifecycle 的 clean/validate/test/verify/install/deploy、Plugins 目标、npm scripts、cargo test/clippy），每项可传命令字符串或 { command, label?, group?, parser?, timeout_ms?, description? }，空命令删除对应任务。")]
     async fn configure_service(
         &self,
         Parameters(req): Parameters<ConfigureServiceReq>,
