@@ -88,8 +88,18 @@ pub struct CompileRun {
     pub stop_timeout_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveCompile {
+    pub kind: CompileKind,
+    pub label: String,
+    pub started_at_ms: u64,
+}
+
 pub struct CompileControl {
     pub pid: u32,
+    pub kind: CompileKind,
+    pub label: String,
+    pub started_at_ms: u64,
     pub cancel: Arc<Notify>,
 }
 
@@ -101,24 +111,95 @@ pub struct CompileOutput {
     pub cancelled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LockMeta {
+    owner_pid: u32,
+    #[serde(default)]
+    child_pid: Option<u32>,
+    kind: CompileKind,
+    label: String,
+    started_at_ms: u64,
+}
+
+fn read_lock_meta(path: &Path) -> Option<LockMeta> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    if let Ok(meta) = serde_json::from_str::<LockMeta>(trimmed) {
+        return Some(meta);
+    }
+    let owner_pid = trimmed.parse::<u32>().ok()?;
+    Some(LockMeta {
+        owner_pid,
+        child_pid: None,
+        kind: CompileKind::Full,
+        label: "compile".into(),
+        started_at_ms: process::now_ms(),
+    })
+}
+
+fn lock_path(lock_dir: &Path, profile: &str) -> PathBuf {
+    let safe = crate::config::sanitize_profile_filename(profile);
+    lock_dir.join(format!("compile-{safe}.lock"))
+}
+
 /// Cross-process compile mutex via lock file; stale locks (dead owner pid) are cleaned.
 pub fn acquire_lock(lock_dir: &Path, profile: &str) -> Result<PathBuf> {
+    acquire_lock_with_meta(lock_dir, profile, CompileKind::Full, "compile")
+}
+
+pub fn acquire_lock_with_meta(
+    lock_dir: &Path,
+    profile: &str,
+    kind: CompileKind,
+    label: &str,
+) -> Result<PathBuf> {
     std::fs::create_dir_all(lock_dir)?;
-    let safe = crate::config::sanitize_profile_filename(profile);
-    let path = lock_dir.join(format!("compile-{safe}.lock"));
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Ok(pid) = text.trim().parse::<u32>() {
-            if process::is_alive(pid) {
-                return Err(Error::Busy(format!(
-                    "profile '{profile}' is already compiling (owner pid {pid})"
-                )));
-            }
+    let path = lock_path(lock_dir, profile);
+    if let Some(meta) = read_lock_meta(&path) {
+        if process::is_alive(meta.owner_pid) {
+            return Err(Error::Busy(format!(
+                "profile '{profile}' is already compiling (owner pid {})",
+                meta.owner_pid
+            )));
         }
         // Dirty lock left by a crashed run.
         let _ = std::fs::remove_file(&path);
     }
-    std::fs::write(&path, std::process::id().to_string())?;
+    let meta = LockMeta {
+        owner_pid: std::process::id(),
+        child_pid: None,
+        kind,
+        label: label.to_string(),
+        started_at_ms: process::now_ms(),
+    };
+    let body = serde_json::to_string(&meta).unwrap_or_else(|_| std::process::id().to_string());
+    std::fs::write(&path, body)?;
     Ok(path)
+}
+
+pub fn set_lock_child_pid(path: &Path, child_pid: u32) {
+    if let Some(mut meta) = read_lock_meta(path) {
+        meta.child_pid = Some(child_pid);
+        if let Ok(body) = serde_json::to_string(&meta) {
+            let _ = std::fs::write(path, body);
+        }
+    }
+}
+
+pub fn read_active_lock(lock_dir: &Path, profile: &str) -> Option<(ActiveCompile, Option<u32>)> {
+    let path = lock_path(lock_dir, profile);
+    let meta = read_lock_meta(&path)?;
+    if !process::is_alive(meta.owner_pid) {
+        return None;
+    }
+    Some((
+        ActiveCompile {
+            kind: meta.kind,
+            label: meta.label,
+            started_at_ms: meta.started_at_ms,
+        },
+        meta.child_pid,
+    ))
 }
 
 pub fn release_lock(path: &Path) {

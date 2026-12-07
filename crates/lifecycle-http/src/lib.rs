@@ -309,7 +309,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(mcp_admin::rotate_http_token),
         )
         .route("/api/mcp/client-config", post(mcp_admin::client_config))
-        .route("/api/diagnostics", get(get_diagnostics))
+        .route(
+            "/api/diagnostics",
+            get(get_diagnostics).delete(clear_diagnostics),
+        )
         .route("/api/open-editor", post(open_editor))
         .route("/api/open-url", post(open_url))
         .route("/api/reveal-log", post(reveal_log))
@@ -1075,8 +1078,7 @@ async fn restart_profile(
                 )));
             }
         }
-        guard.stop(&profile).await?;
-        let outcome = guard.start(&profile, body.wait).await?;
+        let outcome = guard.restart(&profile, body.wait).await?;
         Ok(outcome)
     })
     .await
@@ -1221,6 +1223,7 @@ struct LogsQuery {
     lines: usize,
     filter: Option<String>,
     since: Option<u64>,
+    epoch: Option<u64>,
 }
 
 fn default_source() -> String {
@@ -1275,11 +1278,12 @@ async fn get_logs(
     traced(&state, "get_logs", json!({"project": project, "profile": profile, "source": q.source, "lines": q.lines, "filter": q.filter, "since": q.since}), async {
         let hub = state.ws.hub(&project)?;
         let re = lifecycle_core::logs::compile_filter(q.filter.as_deref())?;
+        let epoch = hub.epoch(&profile, &q.source);
         let page = match q.since {
             Some(cursor) => hub.read_since(&profile, &q.source, cursor, re.as_ref())?,
             None => hub.tail(&profile, &q.source, q.lines, re.as_ref())?,
         };
-        Ok(json!({"lines": page.lines, "nextCursor": page.next_cursor}))
+        Ok(json!({"lines": page.lines, "nextCursor": page.next_cursor, "epoch": epoch}))
     })
     .await
 }
@@ -1290,17 +1294,41 @@ async fn logs_stream(
     Query(q): Query<LogsQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let hub = state.ws.hub(&project)?;
-    let cursor = q.since.unwrap_or(0);
+    let initial_cursor = q.since.unwrap_or(0);
+    let initial_epoch = q.epoch.unwrap_or_else(|| hub.epoch(&profile, &q.source));
     let stream = async_stream::stream! {
-        let mut cursor = cursor;
+        let mut cursor = initial_cursor;
+        let mut last_epoch = initial_epoch;
+        let mut first = true;
         loop {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !first {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            first = false;
+            let cur_epoch = hub.epoch(&profile, &q.source);
+            let mut reset = false;
+            if cur_epoch != last_epoch {
+                last_epoch = cur_epoch;
+                cursor = 0;
+                reset = true;
+            }
             let page = hub.read_since(&profile, &q.source, cursor, None);
             match page {
-                Ok(page) => {
+                Ok(mut page) => {
+                    if !reset && page.next_cursor < cursor {
+                        reset = true;
+                        if let Ok(reloaded) = hub.read_since(&profile, &q.source, 0, None) {
+                            page = reloaded;
+                        }
+                    }
                     cursor = page.next_cursor;
-                    if !page.lines.is_empty() {
-                        let data = json!({"lines": page.lines, "nextCursor": cursor});
+                    if reset || !page.lines.is_empty() {
+                        let data = json!({
+                            "lines": page.lines,
+                            "nextCursor": cursor,
+                            "epoch": last_epoch,
+                            "reset": reset,
+                        });
                         yield Ok(Event::default().data(data.to_string()));
                     }
                 }
@@ -1516,6 +1544,11 @@ async fn put_settings(
 
 async fn get_diagnostics(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!(state.ws.call_log().list()))
+}
+
+async fn clear_diagnostics(State(state): State<Arc<AppState>>) -> Json<Value> {
+    state.ws.call_log().clear();
+    Json(json!({"ok": true}))
 }
 
 #[derive(Debug, Deserialize)]

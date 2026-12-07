@@ -2,11 +2,21 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api.js";
 import { pushToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
+import { formatDuration } from "./format.js";
 import { useI18n } from "./i18n.js";
 import Icon from "./Icon.jsx";
 import Switch from "./Switch.jsx";
 import Segmented from "./Segmented.jsx";
 import Modal from "./Modal.jsx";
+
+const READ_ONLY_TOOLS = new Set([
+  "list_projects",
+  "get_status",
+  "get_logs",
+  "watch_logs",
+  "list_groups",
+  "list_modules",
+]);
 
 const pretty = (v) => {
   try {
@@ -23,6 +33,8 @@ export default function CallRecords() {
   const [live, setLive] = useState(true);
   const [source, setSource] = useState("all");
   const [result, setResult] = useState("all");
+  const [hideReads, setHideReads] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [selected, setSelected] = useState(null);
   const [updatedAt, setUpdatedAt] = useState(null);
 
@@ -53,10 +65,26 @@ export default function CallRecords() {
         if (source !== "all" && r.source !== source) return false;
         if (result === "ok" && r.exit_code !== 0) return false;
         if (result === "err" && r.exit_code === 0) return false;
+        if (hideReads && READ_ONLY_TOOLS.has(r.tool)) return false;
         return true;
       }),
-    [records, source, result]
+    [records, source, result, hideReads]
   );
+
+  async function clearRecords() {
+    if (clearing || records.length === 0) return;
+    setClearing(true);
+    try {
+      await api("/api/diagnostics", { method: "DELETE" });
+      setRecords([]);
+      setSelected(null);
+      pushToast(t("已清空调用记录"), { kind: "success", duration: 2000 });
+    } catch (e) {
+      pushToast(e.message, { kind: "error" });
+    } finally {
+      setClearing(false);
+    }
+  }
 
   const stats = useMemo(() => {
     const total = records.length;
@@ -74,7 +102,7 @@ export default function CallRecords() {
   const tiles = [
     { label: t("总调用"), value: stats.total, icon: "diag", tone: "blu" },
     { label: t("成功率"), value: `${stats.rate}%`, icon: "check", tone: stats.rate >= 90 ? "grn" : "amb" },
-    { label: t("平均耗时"), value: `${stats.avg}ms`, icon: "clock", tone: "cyn" },
+    { label: t("平均耗时"), value: formatDuration(stats.avg), icon: "clock", tone: "cyn" },
     {
       label: t("MCP 连接"),
       value: conn.total,
@@ -129,6 +157,15 @@ export default function CallRecords() {
             { value: "err", label: t("失败"), icon: "x" },
           ]}
         />
+        <button
+          type="button"
+          className={`btn btn-sm ${hideReads ? "btn-soft-blu font-medium" : "btn-ghost"}`}
+          onClick={() => setHideReads((v) => !v)}
+          title={t("隐藏 get_logs / list_projects / get_status 等只读轮询，只看实际写操作与启停编译")}
+        >
+          <Icon name="zap" size={12} />
+          <span>{t("仅看写操作")}</span>
+        </button>
         <span className="mono text-xs text-[var(--dim)]">{t("{a}/{b} 条", { a: filtered.length, b: records.length })}</span>
         <span className="flex-1" />
         {updatedAt && (
@@ -143,6 +180,15 @@ export default function CallRecords() {
         <button className="btn btn-sm" onClick={load}>
           <Icon name="refresh" size={12} />
           {t("刷新")}
+        </button>
+        <button
+          className="btn btn-sm btn-ghost text-[var(--mut)] hover:text-[var(--red)]"
+          disabled={clearing || records.length === 0}
+          onClick={clearRecords}
+          title={t("清空全部调用记录")}
+        >
+          <Icon name="trash" size={12} />
+          <span className="hidden sm:inline">{t("清空")}</span>
         </button>
       </div>
 
@@ -171,7 +217,7 @@ export default function CallRecords() {
                 <td className="mono truncate text-xs">{r.tool}</td>
                 <td className="hidden sm:table-cell">
                   <div className="flex items-center gap-2">
-                    <span className="mono w-16 flex-none text-xs text-[var(--mut)]">{r.duration_ms}ms</span>
+                    <span className="mono w-16 flex-none text-xs text-[var(--mut)]">{formatDuration(r.duration_ms)}</span>
                     <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bg3)]">
                       <span
                         className="block h-full rounded-full"
@@ -219,7 +265,7 @@ export default function CallRecords() {
           tone={selected.exit_code === 0 ? "grn" : "red"}
           width={860}
           onClose={() => setSelected(null)}
-          subtitle={`${selected.source === "mcp" ? "MCP" : t("界面")} · ${new Date(selected.ts).toLocaleString()} · ${selected.duration_ms}ms · exit ${selected.exit_code}`}
+          subtitle={`${selected.source === "mcp" ? "MCP" : t("界面")} · ${new Date(selected.ts).toLocaleString()} · ${formatDuration(selected.duration_ms)} · exit ${selected.exit_code}`}
         >
           <div className="grid gap-3 md:grid-cols-2">
             <div className="min-w-0">

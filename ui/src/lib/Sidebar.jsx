@@ -101,7 +101,7 @@ export default function Sidebar({
   return (
     <aside
       className={`relative flex shrink-0 flex-col border-r border-[var(--line)] bg-[var(--bg0)]/95 transition-[width] duration-200 ${
-        collapsed ? "w-14" : "w-60"
+        collapsed ? "w-14" : "w-64"
       }`}
     >
       {/* 顶部 Brand 栏 */}
@@ -130,7 +130,7 @@ export default function Sidebar({
       </div>
 
       {/* 顶部主导航 */}
-      <nav className={`flex flex-col gap-0.5 p-2 ${collapsed ? "items-center" : ""}`}>
+      <nav className={`flex flex-col gap-1 p-2.5 ${collapsed ? "items-center" : ""}`}>
         {NAV.map((n) => {
           const active =
             view === n.id && (n.id !== "services" || !selectedProject);
@@ -141,7 +141,7 @@ export default function Sidebar({
               className={
                 collapsed
                   ? `${iconBtn} ${active ? "!text-[var(--blu)] bg-[var(--blu-soft)]" : ""}`
-                  : "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
+                  : "flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-[14px] transition-colors"
               }
               style={
                 collapsed
@@ -155,9 +155,9 @@ export default function Sidebar({
                 onNavigate(n.id);
               }}
             >
-              <Icon name={n.icon} size={15} />
+              <Icon name={n.icon} size={17} />
               {!collapsed && t(n.label)}
-              {!collapsed && active && <Icon name="right" size={12} className="ml-auto opacity-60" />}
+              {!collapsed && active && <Icon name="right" size={13} className="ml-auto opacity-60" />}
             </button>
           );
         })}
@@ -166,11 +166,11 @@ export default function Sidebar({
       {/* 展开状态下的搜索框与项目树 */}
       {!collapsed && (
         <>
-          <div className="px-2.5 pb-2">
+          <div className="px-2.5 pb-2.5">
             <div className="relative">
-              <Icon name="search" size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+              <Icon name="search" size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
               <input
-                className="input h-8 w-full bg-[var(--bg1)] pl-8! pr-7! text-xs"
+                className="input h-9 w-full bg-[var(--bg1)] pl-9! pr-7! text-[13px]"
                 placeholder={t("搜索项目或服务…")}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -228,7 +228,7 @@ export default function Sidebar({
                 <div key={p.project} className="rounded-lg">
                   {/* 项目文件夹栏：点击选择项目，展示该项目服务列表 */}
                   <div
-                    className={`group relative flex items-center justify-between rounded-lg px-2.5 py-1.5 cursor-pointer transition-all ${
+                    className={`group relative flex items-center justify-between rounded-lg px-3 py-2 cursor-pointer transition-all ${
                       isProjectActive
                         ? "bg-[var(--blu-soft)] text-[var(--blu)] font-medium shadow-xs"
                         : "text-[var(--txt)] hover:bg-[var(--bg2)]"
@@ -236,13 +236,13 @@ export default function Sidebar({
                     onClick={() => handleProjectClick(p.project)}
                     title={t("点击查看「{name}」的服务列表", { name: p.project })}
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <Icon
                         name="folder"
-                        size={15}
+                        size={16}
                         className={isProjectActive ? "text-[var(--blu)]" : "text-[var(--dim)] group-hover:text-[var(--txt)] transition-colors"}
                       />
-                      <span className="truncate text-xs font-semibold tracking-tight">{p.project}</span>
+                      <span className="truncate text-[13.5px] font-semibold tracking-tight">{p.project}</span>
                     </div>
 
                     <div className="flex items-center gap-1.5 ml-2">
@@ -294,9 +294,9 @@ export default function Sidebar({
                     </div>
                   </div>
 
-                  {/* 展开时显示项目下的各服务/profile：精细层次排版对标图 1 */}
+                  {/* 展开时显示项目下的各服务/profile：舒展易点 */}
                   {!isCollapsed && (
-                    <div className="ml-3.5 mt-1 space-y-0.5 border-l border-[var(--line)]/70 pl-2">
+                    <div className="ml-3.5 mt-1 space-y-1 border-l border-[var(--line)]/70 pl-2">
                       {p.profiles.map((s) => {
                         const active = view === "detail" && sel?.project === p.project && sel?.profile === s.profile;
                         const svc = s.service || s.profile;
@@ -308,7 +308,7 @@ export default function Sidebar({
                         return (
                           <button
                             key={s.profile}
-                            className={`group/item flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-all ${
+                            className={`group/item flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13.5px] transition-all ${
                               active
                                 ? "bg-[var(--bg3)] text-[var(--blu)] font-medium shadow-xs"
                                 : "text-[var(--mut)] hover:bg-[var(--bg2)]/80 hover:text-[var(--txt)]"
@@ -317,13 +317,13 @@ export default function Sidebar({
                             title={t("进入 {key} 详情与日志", { key: `${p.project}/${svc} @ ${env} (${s.profile})` })}
                           >
                             <span className={`dot dot-${s.state} flex-none`} />
-                            <span className="min-w-0 flex-1 truncate font-medium text-[12.5px] tracking-tight">
+                            <span className="min-w-0 flex-1 truncate font-medium text-[13.5px] tracking-tight">
                               {displayName}
                             </span>
                             {/* 环境徽标（当与名称不重复时清晰标出） */}
                             {env && (
                               <span
-                                className="mono flex-none rounded px-1.5 py-px text-[9.5px] leading-3 font-semibold uppercase tracking-wider"
+                                className="mono flex-none rounded px-1.5 py-0.5 text-[10.5px] leading-3 font-semibold uppercase tracking-wider"
                                 style={{
                                   color: `var(--${envTone})`,
                                   backgroundColor: `color-mix(in oklab, var(--${envTone}) 12%, transparent)`,
@@ -335,11 +335,20 @@ export default function Sidebar({
                             )}
                             {/* 右侧轻量时间或状态指示（对标图 1 中的 12h, 2d） */}
                             <span className="mono text-[11px] text-[var(--dim)] group-hover/item:text-[var(--txt)] flex-none transition-colors">
-                              {s.state === "running" && s.uptime_ms != null
-                                ? shortUptime(s.uptime_ms) || "0s"
-                                : s.state === "idle"
-                                  ? ""
-                                  : t(STATE_LABEL[s.state] ?? s.state)}
+                              {s.compiling ? (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[var(--blu)]"
+                                  title={s.compiling.kind === "package" ? t("正在打包…") : t("正在编译…")}
+                                >
+                                  <span className="spinner !h-3 !w-3" />
+                                </span>
+                              ) : s.state === "running" && s.uptime_ms != null ? (
+                                shortUptime(s.uptime_ms) || "0s"
+                              ) : s.state === "idle" ? (
+                                ""
+                              ) : (
+                                t(STATE_LABEL[s.state] ?? s.state)
+                              )}
                             </span>
                           </button>
                         );
@@ -368,7 +377,7 @@ export default function Sidebar({
           className={
             collapsed
               ? iconBtn
-              : `flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-[13px] transition-colors ${
+              : `flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 text-[14px] transition-colors ${
                   view === "settings"
                     ? "bg-[var(--blu-soft)] font-medium text-[var(--blu)]"
                     : "text-[var(--mut)] hover:bg-[var(--bg2)] hover:text-[var(--txt)]"
@@ -377,7 +386,7 @@ export default function Sidebar({
           title={t("全局设置")}
           onClick={() => onNavigate("settings")}
         >
-          <Icon name="settings" size={16} />
+          <Icon name="settings" size={17} />
           {!collapsed && t("设置")}
         </button>
         <button

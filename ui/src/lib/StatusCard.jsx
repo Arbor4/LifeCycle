@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
 import { pushToast } from "./toast.js";
-import { STATE_LABEL, uptime } from "./format.js";
+import { formatDuration, formatElapsed, STATE_LABEL, uptime } from "./format.js";
 import { useI18n } from "./i18n.js";
 import Icon from "./Icon.jsx";
 import Modal from "./Modal.jsx";
@@ -16,7 +16,7 @@ const STATE_COLOR = {
 
 export default function StatusCard({ status, project, profiles = [], onRefresh, onSelect, onAddProfile }) {
   const { t } = useI18n();
-  const [, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now());
   const [renaming, setRenaming] = useState(false);
   const [newServiceName, setNewServiceName] = useState("");
   const [savingRename, setSavingRename] = useState(false);
@@ -73,24 +73,39 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
     }
   }
 
+  function handleOpenPort(e, port) {
+    e.preventDefault();
+    const url = `http://localhost:${port}`;
+    if ("__TAURI_INTERNALS__" in window) {
+      api("/api/open-url", { method: "POST", body: JSON.stringify({ url }) }).catch((err) =>
+        pushToast(err.message, { kind: "error" })
+      );
+    } else {
+      window.open(url, "_blank", "noopener");
+    }
+  }
+
   const color = STATE_COLOR[status.state] ?? "var(--mut)";
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        <div className="flex min-w-0 max-w-full items-center gap-1.5">
-          <span className="truncate text-base font-bold tracking-tight text-[var(--txt)] sm:text-lg">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="max-w-[260px] shrink-0 truncate text-lg font-bold tracking-tight text-[var(--txt)]"
+            title={currentServiceName}
+          >
             {currentServiceName}
           </span>
           <button
             type="button"
-            className="rounded p-1 text-[var(--dim)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--blu)]"
+            className="shrink-0 rounded p-1 text-[var(--dim)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--blu)]"
             title={t("修改服务名称")}
             onClick={() => {
               setNewServiceName(currentServiceName);
               setRenaming(true);
             }}
           >
-            <Icon name="edit" size={12} />
+            <Icon name="edit" size={13} />
           </button>
           {/* 环境切换下拉框 */}
           <div className="relative">
@@ -168,7 +183,10 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
               </div>
             )}
           </div>
-          <span className="mono hidden truncate rounded bg-[var(--bg2)] px-1.5 py-0.5 text-[11px] text-[var(--mut)] sm:inline" title={project}>
+          <span
+            className="mono hidden max-w-[180px] shrink-0 truncate rounded bg-[var(--bg2)] px-2 py-0.5 text-xs text-[var(--mut)] sm:inline"
+            title={project}
+          >
             {project}
           </span>
         </div>
@@ -179,6 +197,15 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
           <span className={`dot dot-${status.state}`} />
           {t(STATE_LABEL[status.state] ?? status.state)}
         </span>
+        {status.compiling && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--blu)]/35 bg-[var(--blu-soft)] px-2 py-0.5 text-xs font-medium text-[var(--blu)]">
+            <span className="spinner !h-3 !w-3" />
+            <span>
+              {status.compiling.kind === "package" ? t("打包中") : t("编译中")}{" "}
+              <span className="mono">{formatElapsed(status.compiling.started_at_ms, now)}</span>
+            </span>
+          </span>
+        )}
       </div>
 
       {/* 单行紧凑元信息条（PID / 运行时长 / 端口 / 编译 / 命令） */}
@@ -197,6 +224,7 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
                 href={`http://localhost:${status.port}`}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => handleOpenPort(e, status.port)}
                 className="mono inline-flex items-center gap-1 font-semibold text-[var(--blu)] hover:underline"
                 title={t("在浏览器中打开 http://localhost:{port}", { port: status.port })}
               >
@@ -217,7 +245,7 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
               {status.last_build.kind}
             </span>
             <span className="mono text-[11px] text-[var(--dim)]">
-              {status.last_build.duration_ms}ms
+              {formatDuration(status.last_build.duration_ms)}
             </span>
           </span>
         )}

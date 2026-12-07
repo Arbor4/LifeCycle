@@ -94,7 +94,9 @@ impl Workspace {
             hubs: Mutex::new(HashMap::new()),
             registry,
             groups,
-            call_log: Arc::new(CallLog::new()),
+            call_log: Arc::new(CallLog::with_path(
+                home().join(".lifecycle").join("calls.jsonl"),
+            )),
             console: with_registry,
             from_registry: Mutex::new(HashSet::new()),
             registry_errors: Mutex::new(HashSet::new()),

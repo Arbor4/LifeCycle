@@ -9,7 +9,7 @@ use tokio::process::Child;
 use tokio::sync::Notify;
 
 use crate::compile::{
-    self, BuildResult, BuildSummary, CompileControl, CompileKind, CompileRun,
+    self, ActiveCompile, BuildResult, BuildSummary, CompileControl, CompileKind, CompileRun,
 };
 use crate::config::{Config, ProjectPaths};
 use crate::error::{Error, Result};
@@ -39,6 +39,7 @@ pub struct ProfileStatus {
     pub compile_package: Option<String>,
     pub actions: std::collections::BTreeMap<String, crate::config::ActionConfig>,
     pub last_build: Option<BuildSummary>,
+    pub compiling: Option<ActiveCompile>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -206,7 +207,12 @@ impl Engine {
         if self.compiling.contains_key(profile) {
             return Err(Error::Busy(format!("profile '{profile}' is already compiling")));
         }
-        let lock = compile::acquire_lock(self.paths.lock_dir(), profile)?;
+        let lock = compile::acquire_lock_with_meta(
+            self.paths.lock_dir(),
+            profile,
+            CompileKind::Full,
+            action,
+        )?;
 
         let spawned = compile::spawn_compile(
             &command,
@@ -220,16 +226,20 @@ impl Engine {
                 return Err(e);
             }
         };
+        compile::set_lock_child_pid(&lock, pid);
         self.compiling.insert(
             profile.into(),
             CompileControl {
                 pid,
+                kind: CompileKind::Full,
+                label: action.to_string(),
+                started_at_ms: now_ms(),
                 cancel: cancel.clone(),
             },
         );
 
         let build_log = self.paths.log_file(profile, "build");
-        if let Ok(mut f) = crate::logs::ensure_log_file(&build_log) {
+        if let Ok(mut f) = crate::logs::reset_log_file(&build_log) {
             use std::io::Write;
             let _ = writeln!(f, "[lifecycle] action:{action} {profile}: {command}");
         }
@@ -264,7 +274,8 @@ impl Engine {
             .profiles
             .iter()
             .map(|(name, cfg)| {
-                status_from(name, cfg, records.get(name), builds.get(name))
+                let active = self.active_compile(name);
+                status_from(name, cfg, records.get(name), builds.get(name), active)
             })
             .collect())
     }
@@ -274,11 +285,13 @@ impl Engine {
         let cfg = self.config.profile(profile)?;
         let records = self.store.load()?;
         let builds = compile::load_builds(&self.builds_path)?;
+        let active = self.active_compile(profile);
         Ok(status_from(
             profile,
             cfg,
             records.get(profile),
             builds.get(profile),
+            active,
         ))
     }
 
@@ -287,7 +300,18 @@ impl Engine {
     }
 
     pub fn is_compiling(&self, profile: &str) -> bool {
-        self.compiling.contains_key(profile)
+        self.active_compile(profile).is_some()
+    }
+
+    pub fn active_compile(&self, profile: &str) -> Option<ActiveCompile> {
+        if let Some(ctrl) = self.compiling.get(profile) {
+            return Some(ActiveCompile {
+                kind: ctrl.kind,
+                label: ctrl.label.clone(),
+                started_at_ms: ctrl.started_at_ms,
+            });
+        }
+        compile::read_active_lock(self.paths.lock_dir(), profile).map(|(a, _)| a)
     }
 
     /// 就绪后退出进程无人回收会变成僵尸（kill(pid,0) 仍为真），状态将永远停在
@@ -384,7 +408,12 @@ impl Engine {
         if self.compiling.contains_key(profile) {
             return Err(Error::Busy(format!("profile '{profile}' is already compiling")));
         }
-        let lock = compile::acquire_lock(self.paths.lock_dir(), profile)?;
+        let lock = compile::acquire_lock_with_meta(
+            self.paths.lock_dir(),
+            profile,
+            kind,
+            kind.as_str(),
+        )?;
 
         let spawned = compile::spawn_compile(
             &command,
@@ -398,17 +427,21 @@ impl Engine {
                 return Err(e);
             }
         };
+        compile::set_lock_child_pid(&lock, pid);
         self.compiling.insert(
             profile.into(),
             CompileControl {
                 pid,
+                kind,
+                label: kind.as_str().to_string(),
+                started_at_ms: now_ms(),
                 cancel: cancel.clone(),
             },
         );
 
-        // 起始标记 + 实时 tee：长编译/打包期间 UI 编译日志即可见输出
+        // 清空上次编译/打包日志并写入起始标记 + 实时 tee（参考 IDEA 控制台体验）
         let build_log = self.paths.log_file(profile, "build");
-        if let Ok(mut f) = crate::logs::ensure_log_file(&build_log) {
+        if let Ok(mut f) = crate::logs::reset_log_file(&build_log) {
             use std::io::Write;
             let _ = writeln!(f, "[lifecycle] {} {profile}: {command}", kind.as_str());
         }
@@ -481,7 +514,16 @@ impl Engine {
                 ctrl.cancel.notify_waiters();
                 Ok(true)
             }
-            None => Ok(false),
+            None => {
+                // Support cancelling a compile started by another process (e.g. stdio MCP).
+                if let Some((_, Some(child_pid))) =
+                    compile::read_active_lock(self.paths.lock_dir(), profile)
+                {
+                    process::kill_group(child_pid);
+                    return Ok(true);
+                }
+                Ok(false)
+            }
         }
     }
 
@@ -745,6 +787,7 @@ fn status_from(
     cfg: &crate::config::Profile,
     record: Option<&RunRecord>,
     build: Option<&BuildSummary>,
+    compiling: Option<ActiveCompile>,
 ) -> ProfileStatus {
     let (service, env_name) =
         parse_service_and_env(name, cfg.service.as_deref(), cfg.env_name.as_deref());
@@ -783,6 +826,7 @@ fn status_from(
             compile_package,
             actions,
             last_build,
+            compiling,
         },
         Some(r) => {
             let alive = process::is_alive(r.pid);
@@ -807,6 +851,7 @@ fn status_from(
                 compile_package,
                 actions,
                 last_build,
+                compiling,
             }
         }
     }
@@ -840,5 +885,71 @@ mod tests {
         assert!(!engine.children.contains_key("default"));
         let _ = engine.stop("default").await;
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn fresh_start_and_compile_clear_previous_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("lifecycle.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"
+[project]
+name = "freshlog"
+[profiles.default.start]
+command = "printf 'run-line-%s\n' \"$RUN_TAG\"; sleep 30"
+ready_pattern = "run-line-"
+ready_timeout_ms = 5000
+[profiles.default.compile.quick]
+command = "echo build-one"
+[profiles.default.compile.package]
+command = "echo package-two"
+"#,
+        )
+        .unwrap();
+
+        let mut engine = Engine::new(&cfg_path).unwrap();
+
+        // First compile writes build-one; second compile/package clears it and writes package-two
+        let r1 = engine.compile("default", CompileKind::Quick, &[]).await.unwrap();
+        assert!(r1.success);
+        let p1 = engine.logs("default", "build", 50, None, None).unwrap();
+        assert!(p1.lines.iter().any(|l| l.text.contains("build-one")));
+
+        let r2 = engine.compile("default", CompileKind::Package, &[]).await.unwrap();
+        assert!(r2.success);
+        let p2 = engine.logs("default", "build", 50, None, None).unwrap();
+        assert!(
+            !p2.lines.iter().any(|l| l.text.contains("build-one")),
+            "previous build log should be cleared: {:?}",
+            p2.lines
+        );
+        assert!(p2.lines.iter().any(|l| l.text.contains("package-two")));
+
+        // First start writes old run output; restart clears previous run output
+        let cfg_v2 = r#"
+[project]
+name = "freshlog"
+[profiles.default.start]
+command = "printf 'second-run\n'; sleep 30"
+ready_pattern = "second-run"
+ready_timeout_ms = 5000
+"#;
+        let _ = engine.start("default", true).await.unwrap();
+        let run1 = engine.logs("default", "run", 50, None, None).unwrap();
+        assert!(run1.lines.iter().any(|l| l.text.contains("run-line-")));
+        engine.stop("default").await.unwrap();
+
+        std::fs::write(&cfg_path, cfg_v2).unwrap();
+        engine.reload_config().unwrap();
+        let _ = engine.start("default", true).await.unwrap();
+        let run2 = engine.logs("default", "run", 50, None, None).unwrap();
+        assert!(
+            !run2.lines.iter().any(|l| l.text.contains("run-line-")),
+            "previous run log should be cleared: {:?}",
+            run2.lines
+        );
+        assert!(run2.lines.iter().any(|l| l.text.contains("second-run")));
+        engine.stop("default").await.unwrap();
     }
 }

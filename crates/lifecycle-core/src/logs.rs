@@ -130,7 +130,7 @@ impl LogHub {
 
     /// Truncate the on-disk log file, returning its previous size. Child writers
     /// hold append-mode handles so later output lands at the new end; readers
-    /// detect the truncation via `read_since` and restart from zero.
+    /// detect the truncation via `epoch` / `read_since` and restart from zero.
     pub fn clear(&self, profile: &str, source: &str) -> Result<u64> {
         let path = self.path(profile, source);
         let file = match std::fs::OpenOptions::new().write(true).open(&path) {
@@ -140,7 +140,13 @@ impl LogHub {
         };
         let len = file.metadata()?.len();
         file.set_len(0)?;
+        bump_log_epoch(&path);
         Ok(len)
+    }
+
+    /// Monotonic reset epoch for a log file; bumped on every `reset_log_file` or `clear`.
+    pub fn epoch(&self, profile: &str, source: &str) -> u64 {
+        read_log_epoch(&self.path(profile, source))
     }
 
     /// Lines appended after `cursor`. A trailing partial line is left for the next read.
@@ -203,6 +209,39 @@ fn split_lines(content: &str, base: u64) -> Vec<LogLine> {
     lines
 }
 
+fn epoch_file_path(log_path: &Path) -> PathBuf {
+    let name = log_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "log".into());
+    match log_path.parent() {
+        Some(dir) => dir.join(format!(".{name}.epoch")),
+        None => PathBuf::from(format!(".{name}.epoch")),
+    }
+}
+
+pub fn read_log_epoch(log_path: &Path) -> u64 {
+    std::fs::read_to_string(epoch_file_path(log_path))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+pub fn bump_log_epoch(log_path: &Path) -> u64 {
+    let prev = read_log_epoch(log_path);
+    let now_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let next = now_nanos.max(prev.saturating_add(1));
+    let ep = epoch_file_path(log_path);
+    if let Some(parent) = ep.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&ep, next.to_string());
+    next
+}
+
 pub fn ensure_log_file(path: &Path) -> Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -211,6 +250,27 @@ pub fn ensure_log_file(path: &Path) -> Result<std::fs::File> {
         .create(true)
         .append(true)
         .open(path)?)
+}
+
+/// Clear previous run/build output before starting a new execution (IDEA-style console),
+/// bump the log epoch so live SSE readers immediately clear their screen, and return an
+/// append-mode handle for the new process/build.
+pub fn reset_log_file(path: &Path) -> Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Unlink first on Unix so any lingering shutdown output from a previous process
+    // writes to the unlinked inode rather than polluting the new run's log.
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(path);
+
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    bump_log_epoch(path);
+    ensure_log_file(path)
 }
 
 #[cfg(test)]
@@ -316,5 +376,27 @@ mod tests {
         };
         assert_eq!(hub.path("app:dev", "build"), paths.log_file("app:dev", "build"));
         assert_eq!(hub.path("app:dev", "run"), paths.log_file("app:dev", "run"));
+    }
+
+    #[test]
+    fn reset_log_file_clears_previous_output_and_bumps_epoch() {
+        use std::io::Write;
+        let (_dir, hub) = hub_with("old-1\nold-2\n");
+        let path = hub.path("default", "run");
+        let ep0 = hub.epoch("default", "run");
+
+        let mut f = reset_log_file(&path).unwrap();
+        let ep1 = hub.epoch("default", "run");
+        assert!(ep1 > ep0);
+        writeln!(f, "fresh-run").unwrap();
+
+        let page = hub.tail("default", "run", 10, None).unwrap();
+        assert_eq!(page.lines.len(), 1);
+        assert_eq!(page.lines[0].text, "fresh-run");
+
+        let _ = reset_log_file(&path).unwrap();
+        let ep2 = hub.epoch("default", "run");
+        assert!(ep2 > ep1);
+        assert!(hub.tail("default", "run", 10, None).unwrap().lines.is_empty());
     }
 }

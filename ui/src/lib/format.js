@@ -23,6 +23,26 @@ export function shortUptime(ms) {
   return Math.floor(s / 86400) + "d";
 }
 
+export function formatDuration(ms) {
+  if (ms == null || Number.isNaN(ms)) return "—";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const s = ms / 1000;
+  if (s < 60) return `${s.toFixed(1)}s`;
+  const totalSec = Math.floor(s);
+  const m = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return `${m}m${rem}s`;
+}
+
+export function formatElapsed(startedAtMs, nowMs = Date.now()) {
+  if (!startedAtMs) return "0s";
+  const sec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${m}m${rem}s`;
+}
+
 export function levelOf(text) {
   if (/error|exception|fatal|panic/i.test(text)) return "error";
   if (/warn/i.test(text)) return "warn";

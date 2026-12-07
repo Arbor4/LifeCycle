@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, profilePath } from "./api.js";
 import { pushToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
-import { STATE_LABEL, uptime } from "./format.js";
+import { formatDuration, STATE_LABEL, uptime } from "./format.js";
 import { useI18n } from "./i18n.js";
 import Icon from "./Icon.jsx";
 import Checkbox from "./Checkbox.jsx";
@@ -196,7 +196,7 @@ export default function ServicesView({
       const res = await post(r, "/compile", { kind: "quick" });
       pushToast(
         res.success
-          ? t("{key} 编译成功 · {ms}ms", { key: r.key, ms: res.duration_ms })
+          ? t("{key} 编译成功 · {dur}", { key: r.key, dur: formatDuration(res.duration_ms) })
           : t("{key} 编译失败 · {n} 错误", { key: r.key, n: res.errors.length }),
         { kind: res.success ? "success" : "error" }
       );
@@ -206,7 +206,7 @@ export default function ServicesView({
       const res = await post(r, "/compile", { kind: "full" });
       pushToast(
         res.success
-          ? t("{key} 全量编译成功 · {ms}ms", { key: r.key, ms: res.duration_ms })
+          ? t("{key} 全量编译成功 · {dur}", { key: r.key, dur: formatDuration(res.duration_ms) })
           : t("{key} 全量编译失败 · {n} 错误", { key: r.key, n: res.errors.length }),
         { kind: res.success ? "success" : "error" }
       );
@@ -670,7 +670,7 @@ export default function ServicesView({
                               <Icon name={r.last_build.success ? "check" : "x"} size={11} />
                               {r.last_build.kind}
                             </span>
-                            <span className="mono text-[11px] text-[var(--dim)]">{r.last_build.duration_ms}ms</span>
+                            <span className="mono text-[11px] text-[var(--dim)]">{formatDuration(r.last_build.duration_ms)}</span>
                           </button>
                         ) : (
                           <span className="text-[var(--dim)]">—</span>

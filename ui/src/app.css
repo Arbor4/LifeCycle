@@ -828,6 +828,13 @@ input[type="checkbox"]:not(.cb-input) {
   white-space: pre;
   padding: 0 10px;
 }
+.log-line-wrap {
+  height: auto;
+  min-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .lv-error {
   color: var(--log-error);
 }

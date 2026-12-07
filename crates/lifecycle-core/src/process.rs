@@ -8,7 +8,7 @@ use tokio::process::{Child, Command};
 
 use crate::config::{Profile, ProjectPaths, StartConfig};
 use crate::error::{Error, Result};
-use crate::logs::{ensure_log_file, LogHub, RingBuffer};
+use crate::logs::{reset_log_file, LogHub, RingBuffer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,8 +76,8 @@ pub fn spawn(
     force_color: bool,
 ) -> Result<(RunRecord, Child)> {
     let log_path = paths.log_file(profile_name, "run");
-    let log_start = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-    let out = ensure_log_file(&log_path)?;
+    let out = reset_log_file(&log_path)?;
+    let log_start = 0;
     let err = out.try_clone()?;
 
     let mut cmd = shell_command(&profile.start.command);

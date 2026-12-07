@@ -13,14 +13,34 @@ import Modal from "./Modal.jsx";
 const ROW = 20;
 const CAP = 100000;
 const COLOR_KEY = "lifecycle-log-color";
+const WRAP_KEY = "lifecycle-log-wrap";
 
-export default function LogPanel({ project, profile, maxLines = 5000, initialSource = "run", currentPort = null, onRestart = null }) {
+export default function LogPanel({
+  project,
+  profile,
+  maxLines = 5000,
+  initialSource = "run",
+  source: controlledSource = null,
+  onSourceChange = null,
+  currentPort = null,
+  onRestart = null,
+  buildResult = null,
+  onDismissBuildResult = null,
+}) {
   const { t } = useI18n();
-  const [source, setSource] = useState(initialSource);
+  const [innerSource, setInnerSource] = useState(initialSource);
+  const source = controlledSource ?? innerSource;
+  const setSource = useCallback(
+    (next) => {
+      setInnerSource(next);
+      onSourceChange?.(next);
+    },
+    [onSourceChange]
+  );
 
   useEffect(() => {
-    if (initialSource) setSource(initialSource);
-  }, [initialSource]);
+    if (controlledSource == null && initialSource) setInnerSource(initialSource);
+  }, [controlledSource, initialSource]);
   const [lines, setLines] = useState([]);
   const [level, setLevel] = useState("all");
   const [search, setSearch] = useState("");
@@ -33,12 +53,29 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
       return true;
     }
   });
+  const [wrapOn, setWrapOn] = useState(() => {
+    try {
+      return localStorage.getItem(WRAP_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [scrollTop, setScrollTop] = useState(0);
   const [viewH, setViewH] = useState(400);
   const [showClear, setShowClear] = useState(false);
   const [clearScope, setClearScope] = useState("current");
   const [clearing, setClearing] = useState(false);
   const [releasingPort, setReleasingPort] = useState(false);
+  const [errorsExpanded, setErrorsExpanded] = useState(false);
+
+  const buildErrors =
+    source === "build" && buildResult && !buildResult.success && Array.isArray(buildResult.errors) && buildResult.errors.length > 0
+      ? buildResult.errors
+      : null;
+
+  useEffect(() => {
+    setErrorsExpanded(false);
+  }, [buildResult]);
 
   // 检测日志中是否存在端口冲突错误（如 os error 48 / Address already in use）
   const detectedPortError = useMemo(() => {
@@ -85,6 +122,29 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
     }
   }, [colorOn]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(WRAP_KEY, wrapOn ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, [wrapOn]);
+
+  // Cmd+L / Ctrl+L 快速清屏（参考 IDEA / 终端习惯）
+  useEffect(() => {
+    function onKey(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+        const tag = document.activeElement?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        e.preventDefault();
+        setLines([]);
+        setMatchPos(-1);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const openLink = useCallback((link) => {
     if (link.file) {
       api("/api/open-editor", {
@@ -125,11 +185,21 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
           if (container.current && autoRef.current) container.current.scrollTop = container.current.scrollHeight;
         });
         es = new EventSource(
-          BASE + profilePath(project, profile, `/logs/stream?source=${source}&since=${page.nextCursor}`)
+          BASE +
+            profilePath(
+              project,
+              profile,
+              `/logs/stream?source=${source}&since=${page.nextCursor}&epoch=${page.epoch ?? 0}`
+            )
         );
         es.onmessage = (e) => {
           const data = JSON.parse(e.data);
-          setLines((prev) => [...prev, ...data.lines].slice(-CAP));
+          if (data.reset) {
+            setLines((data.lines ?? []).slice(-CAP));
+            setMatchPos(-1);
+          } else if (data.lines?.length) {
+            setLines((prev) => [...prev, ...data.lines].slice(-CAP));
+          }
         };
       } catch {
         // 后端未就绪时静默重试由上层负责
@@ -253,6 +323,54 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* 编译失败结构化错误快捷条（仅在解析出具体错误时出现，不占常驻标签） */}
+      {buildErrors && (
+        <div className="flex-none border-b border-[var(--red)]/35 bg-[var(--red-soft)]">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-[var(--red)]">
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 items-center gap-2 text-left font-semibold"
+              onClick={() => setErrorsExpanded((v) => !v)}
+            >
+              <Icon name="warn" size={14} className="flex-none" />
+              <span className="truncate">
+                {t("编译失败 · {n} 个结构化错误（点击展开跳转代码）", { n: buildErrors.length })}
+              </span>
+              <Icon name={errorsExpanded ? "up" : "down"} size={12} className="flex-none opacity-80" />
+            </button>
+            {onDismissBuildResult && (
+              <button
+                type="button"
+                className="rounded p-1 text-[var(--red)]/80 hover:bg-[var(--red)]/15 hover:text-[var(--red)]"
+                onClick={onDismissBuildResult}
+                title={t("关闭")}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            )}
+          </div>
+          {errorsExpanded && (
+            <div className="max-h-48 space-y-1 overflow-y-auto border-t border-[var(--red)]/20 bg-[var(--bg0)]/90 px-3 py-2">
+              {buildErrors.map((d, i) => (
+                <button
+                  key={`${d.file}:${d.line}:${d.col}:${i}`}
+                  type="button"
+                  className="flex w-full items-baseline gap-2 rounded-lg border border-[var(--line)] bg-[var(--bg1)] px-2.5 py-1.5 text-left text-xs transition-colors hover:border-[var(--blu)]"
+                  onClick={() => openLink({ file: d.file, line: d.line, col: d.col })}
+                  title={t("点击在编辑器中打开")}
+                >
+                  <span className="mono shrink-0 text-[11px] font-medium text-[var(--blu)]">
+                    {d.file}:{d.line}:{d.col}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[var(--mut)]">{d.message}</span>
+                  <Icon name="open" size={11} className="shrink-0 text-[var(--dim)]" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 端口占用错误一键修复横幅（智能诊断） */}
       {detectedPortError && (
         <div className="flex items-center justify-between border-b border-[var(--red)]/40 bg-[var(--red-soft)] px-3 py-1.5 text-xs text-[var(--red)]">
@@ -388,6 +506,18 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
             <span className="hidden sm:inline text-[11px]">{t("滚动")}</span>
           </button>
 
+          {/* 自动换行开关（Soft Wrap） */}
+          <button
+            type="button"
+            className={`flex h-7 w-7 items-center justify-center rounded-md text-xs transition-colors ${
+              wrapOn ? "bg-[var(--blu-soft)] text-[var(--blu)]" : "text-[var(--dim)] hover:text-[var(--txt)] hover:bg-[var(--bg2)]"
+            }`}
+            onClick={() => setWrapOn((v) => !v)}
+            title={wrapOn ? t("自动换行已开启（点击关闭）") : t("开启自动换行（Soft Wrap）")}
+          >
+            <Icon name="wrap" size={13} />
+          </button>
+
           {/* 颜色高亮开关 */}
           <button
             type="button"
@@ -411,12 +541,12 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
             <Icon name="copy" size={13} />
           </button>
 
-          {/* 清屏 */}
+          {/* 清空日志（支持清屏或真正清空磁盘日志文件） */}
           <button
             type="button"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--dim)] hover:text-[var(--txt)] hover:bg-[var(--bg2)] transition-colors"
-            onClick={() => setLines([])}
-            title={t("仅清空当前屏幕显示，不删除日志文件 (Cmd+L)")}
+            onClick={() => setShowClear(true)}
+            title={t("清空日志（清屏或删除日志文件 · Cmd+L 快速清屏）")}
           >
             <Icon name="trash" size={13} />
           </button>
@@ -438,19 +568,33 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
         className="min-h-0 flex-1 overflow-auto bg-[var(--well)]"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       >
-        <div style={{ height: visible.length * ROW, position: "relative" }}>
-          <div style={{ position: "absolute", top: start * ROW, left: 0, minWidth: "100%", width: "max-content" }}>
-            {slice.map((l, i) => (
+        {wrapOn ? (
+          <div className="py-1">
+            {visible.map((l, idx) => (
               <div
-                key={start + i}
-                className={`log-line ${colorOn ? "" : `lv-${levelOf(l.text)}`}`}
-                style={start + i === currentMatch ? { background: "var(--amb-soft)" } : undefined}
+                key={idx}
+                className={`log-line log-line-wrap ${colorOn ? "" : `lv-${levelOf(l.text)}`}`}
+                style={idx === currentMatch ? { background: "var(--amb-soft)" } : undefined}
               >
                 <LogContent text={l.text} color={colorOn} theme={theme} onOpen={openLink} />
               </div>
             ))}
           </div>
-        </div>
+        ) : (
+          <div style={{ height: visible.length * ROW, position: "relative" }}>
+            <div style={{ position: "absolute", top: start * ROW, left: 0, minWidth: "100%", width: "max-content" }}>
+              {slice.map((l, i) => (
+                <div
+                  key={start + i}
+                  className={`log-line ${colorOn ? "" : `lv-${levelOf(l.text)}`}`}
+                  style={start + i === currentMatch ? { background: "var(--amb-soft)" } : undefined}
+                >
+                  <LogContent text={l.text} color={colorOn} theme={theme} onOpen={openLink} />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {visible.length === 0 && (
           <div className="flex h-full items-center justify-center text-xs text-[var(--dim)]">
             {t("暂无日志。启动服务或执行编译后，输出会实时出现在这里。")}
@@ -465,15 +609,26 @@ export default function LogPanel({ project, profile, maxLines = 5000, initialSou
           tone="red"
           width={460}
           onClose={() => setShowClear(false)}
-          subtitle={t("不同于「清屏」：这会真正删除日志数据。")}
+          subtitle={t("可仅清屏（快捷键 Cmd+L），或彻底清空磁盘日志文件。")}
           footer={
             <>
+              <button
+                type="button"
+                className="btn btn-ghost mr-auto"
+                onClick={() => {
+                  setLines([]);
+                  setMatchPos(-1);
+                  setShowClear(false);
+                }}
+              >
+                {t("仅清屏")}
+              </button>
               <button type="button" className="btn" onClick={() => setShowClear(false)}>
                 {t("取消")}
               </button>
               <button type="button" className="btn btn-danger" disabled={clearing} onClick={confirmClear}>
                 {clearing ? <span className="spinner" /> : <Icon name="trash" size={12} />}
-                {t("清空日志")}
+                {t("清空磁盘日志")}
               </button>
             </>
           }

@@ -55,6 +55,7 @@ import {
   Terminal,
   Trash2,
   Undo2,
+  WrapText,
   X,
   Zap,
 } from "lucide-react";
@@ -118,6 +119,7 @@ const MAP = {
   cpu: Cpu,
   sparkles: Sparkles,
   tag: Tag,
+  wrap: WrapText,
 };
 
 export default function Icon({ name, size = 14, className = "", strokeWidth = 2, ...rest }) {
