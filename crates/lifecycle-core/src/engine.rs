@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -6,16 +6,16 @@ use std::time::Instant;
 use regex::Regex;
 use serde::Serialize;
 use tokio::process::Child;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex, Notify};
 
 use crate::compile::{
     self, ActiveCompile, BuildResult, BuildSummary, CompileControl, CompileKind, CompileRun,
 };
-use crate::config::{Config, ProjectPaths};
+use crate::config::{Config, ProjectPaths, StartConfig};
 use crate::error::{Error, Result};
 use crate::logs::{LogHub, LogPage};
 use crate::process::{
-    self, now_ms, ReadyKind, RunRecord, State, StateStore,
+    self, now_ms, ReadyKind, ReadyOutcome, RunRecord, State, StateStore,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +25,7 @@ pub struct ProfileStatus {
     pub env_name: String,
     pub state: State,
     pub pid: Option<u32>,
+    pub started_at_ms: Option<u64>,
     pub uptime_ms: Option<u64>,
     pub command: Option<String>,
     pub fast_start_command: Option<String>,
@@ -56,6 +57,41 @@ pub struct StopOutcome {
     pub exit_code: Option<i32>,
 }
 
+/// In-flight startup handed between lock-free phases so waiting for readiness
+/// never blocks status/SSE polls or sibling services in the same project.
+pub struct StartRun {
+    pub profile: String,
+    pub record: RunRecord,
+    pub child: Child,
+    pub start_cfg: StartConfig,
+    pub hub: LogHub,
+    pub buffer_lines: usize,
+}
+
+pub enum StartBegin {
+    Done(StartOutcome),
+    Pending(StartRun),
+}
+
+/// In-flight stop handed between lock-free phases so graceful shutdown hooks
+/// and SIGTERM grace periods never block sibling services or SSE updates.
+pub struct StopRun {
+    pub profile: String,
+    pub pid: u32,
+    pub child: Option<Child>,
+    pub timeout_ms: u64,
+    pub stop_command: Option<String>,
+    pub workdir: PathBuf,
+    pub env: BTreeMap<String, String>,
+}
+
+/// Optional custom restart hook executed between stop and start without holding Engine lock.
+pub struct RestartHook {
+    pub command: String,
+    pub workdir: PathBuf,
+    pub env: BTreeMap<String, String>,
+}
+
 pub struct Engine {
     config_path: PathBuf,
     config: Config,
@@ -64,6 +100,7 @@ pub struct Engine {
     hub: LogHub,
     children: HashMap<String, Child>,
     compiling: HashMap<String, CompileControl>,
+    starting: HashSet<String>,
     builds_path: PathBuf,
 }
 
@@ -82,6 +119,7 @@ impl Engine {
             hub,
             children: HashMap::new(),
             compiling: HashMap::new(),
+            starting: HashSet::new(),
             builds_path,
         })
     }
@@ -218,6 +256,7 @@ impl Engine {
             &command,
             &self.paths.workdir(&profile_cfg),
             &profile_cfg.env,
+            self.config.logs.color,
         );
         let (child, pid) = match spawned {
             Ok(v) => v,
@@ -419,6 +458,7 @@ impl Engine {
             &command,
             &self.paths.workdir(&profile_cfg),
             &profile_cfg.env,
+            self.config.logs.color,
         );
         let (child, pid) = match spawned {
             Ok(v) => v,
@@ -537,10 +577,34 @@ impl Engine {
         wait: bool,
         timeout_ms: Option<u64>,
     ) -> Result<StartOutcome> {
+        match self.start_begin(profile, wait, timeout_ms)? {
+            StartBegin::Done(out) => Ok(out),
+            StartBegin::Pending(mut run) => match Self::start_wait(&mut run).await {
+                Ok(outcome) => self.start_end(run, outcome),
+                Err(e) => {
+                    self.start_abort(run);
+                    Err(e)
+                }
+            },
+        }
+    }
+
+    /// 阶段 1（持引擎锁）：校验状态、spawn 子进程、持久化 Starting，然后释放锁。
+    pub fn start_begin(
+        &mut self,
+        profile: &str,
+        wait: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<StartBegin> {
         let profile_cfg = self.config.profile(profile)?.clone();
         let mut start_cfg = profile_cfg.start.clone();
         if let Some(t) = timeout_ms {
             start_cfg.ready_timeout_ms = t;
+        }
+        if self.starting.contains(profile) {
+            return Err(Error::Busy(format!(
+                "profile '{profile}' is already starting"
+            )));
         }
         let mut records = self.store.load()?;
         if let Some(prev) = records.get(profile) {
@@ -561,7 +625,7 @@ impl Engine {
             }
         }
 
-        let (mut record, mut child) =
+        let (mut record, child) =
             process::spawn(profile, &spawn_cfg, &self.paths, self.config.logs.color)?;
         let pid = record.pid;
         records.insert(profile.into(), record.clone());
@@ -572,30 +636,61 @@ impl Engine {
             records.insert(profile.into(), record.clone());
             self.store.save(&records)?;
             self.children.insert(profile.into(), child);
-            return Ok(StartOutcome {
+            return Ok(StartBegin::Done(StartOutcome {
                 state: State::Running,
                 pid,
                 ready: false,
                 logs_tail: Vec::new(),
-            });
+            }));
         }
 
-        let outcome = process::wait_ready(
-            &mut child,
-            &record,
-            &start_cfg,
-            &self.hub,
-            profile,
-            self.config.logs.buffer_lines,
+        self.starting.insert(profile.into());
+        Ok(StartBegin::Pending(StartRun {
+            profile: profile.into(),
+            record,
+            child,
+            start_cfg,
+            hub: self.hub.clone(),
+            buffer_lines: self.config.logs.buffer_lines,
+        }))
+    }
+
+    /// 阶段 2（不持引擎锁）：轮询日志与端口就绪，不阻塞同项目其他服务与 SSE。
+    pub async fn start_wait(run: &mut StartRun) -> Result<ReadyOutcome> {
+        process::wait_ready(
+            &mut run.child,
+            &run.record,
+            &run.start_cfg,
+            &run.hub,
+            &run.profile,
+            run.buffer_lines,
         )
-        .await?;
+        .await
+    }
+
+    /// 阶段 3（持引擎锁）：回写最终 Running/Crashed 状态并托管 child 句柄。
+    pub fn start_end(&mut self, mut run: StartRun, outcome: ReadyOutcome) -> Result<StartOutcome> {
+        self.starting.remove(&run.profile);
+        let pid = run.record.pid;
+        let mut records = self.store.load()?;
+        // If stop() was invoked while we were waiting for readiness, respect Idle.
+        let stopped_midway = records
+            .get(&run.profile)
+            .map(|r| r.pid != pid)
+            .unwrap_or(true);
+        if stopped_midway {
+            return Err(Error::NotReady(format!(
+                "profile '{}' was stopped during startup",
+                run.profile
+            )));
+        }
 
         match outcome.kind {
             ReadyKind::Ready => {
-                record.state = State::Running;
-                records.insert(profile.into(), record);
+                run.record.state = State::Running;
+                records.insert(run.profile.clone(), run.record);
                 self.store.save(&records)?;
-                self.children.insert(profile.into(), child);
+                self.children.insert(run.profile, run.child);
                 Ok(StartOutcome {
                     state: State::Running,
                     pid,
@@ -604,27 +699,34 @@ impl Engine {
                 })
             }
             ReadyKind::TimedOut => {
-                record.state = State::Running;
-                records.insert(profile.into(), record);
+                run.record.state = State::Running;
+                records.insert(run.profile.clone(), run.record);
                 self.store.save(&records)?;
-                self.children.insert(profile.into(), child);
+                self.children.insert(run.profile.clone(), run.child);
                 Err(Error::Timeout(format!(
-                    "profile '{profile}' not ready within {}ms; last logs:\n{}",
-                    start_cfg.ready_timeout_ms,
+                    "profile '{}' not ready within {}ms; last logs:\n{}",
+                    run.profile,
+                    run.start_cfg.ready_timeout_ms,
                     outcome.tail.join("\n")
                 )))
             }
             ReadyKind::Exited => {
-                record.state = State::Crashed;
-                records.insert(profile.into(), record);
+                run.record.state = State::Crashed;
+                records.insert(run.profile.clone(), run.record);
                 self.store.save(&records)?;
                 Err(Error::NotReady(format!(
-                    "profile '{profile}' exited during startup (code {:?}); last logs:\n{}",
+                    "profile '{}' exited during startup (code {:?}); last logs:\n{}",
+                    run.profile,
                     outcome.exit_code,
                     outcome.tail.join("\n")
                 )))
             }
         }
+    }
+
+    pub fn start_abort(&mut self, run: StartRun) {
+        self.starting.remove(&run.profile);
+        self.children.insert(run.profile, run.child);
     }
 
     pub async fn stop(&mut self, profile: &str) -> Result<StopOutcome> {
@@ -636,57 +738,179 @@ impl Engine {
         profile: &str,
         timeout_ms: Option<u64>,
     ) -> Result<StopOutcome> {
-        let profile_cfg = self.config.profile(profile)?.clone();
-        let mut records = self.store.load()?;
-        let Some(mut record) = records.remove(profile) else {
+        let Some(run) = self.stop_begin(profile, timeout_ms)? else {
             return Ok(StopOutcome {
                 state: State::Idle,
                 exit_code: None,
             });
+        };
+        let exit_code = Self::stop_wait(run).await?;
+        self.stop_end(profile, exit_code)
+    }
+
+    /// 停止阶段 1（持引擎锁）：标记 Stopping、取出 child 句柄与钩子命令。
+    pub fn stop_begin(
+        &mut self,
+        profile: &str,
+        timeout_ms: Option<u64>,
+    ) -> Result<Option<StopRun>> {
+        let profile_cfg = self.config.profile(profile)?.clone();
+        let mut records = self.store.load()?;
+        let Some(mut record) = records.remove(profile) else {
+            return Ok(None);
         };
         record.state = State::Stopping;
         let mut with_stopping = records.clone();
         with_stopping.insert(profile.into(), record.clone());
         self.store.save(&with_stopping)?;
 
-        if let Some(stop_cfg) = &profile_cfg.stop {
-            if let Some(stop_cmd) = &stop_cfg.command {
-                if !stop_cmd.trim().is_empty() {
-                    let mut cmd = process::shell_command(stop_cmd);
-                    cmd.current_dir(self.paths.workdir(&profile_cfg));
-                    let _ = cmd.status().await;
-                }
-            }
-        }
+        let stop_command = profile_cfg
+            .stop
+            .as_ref()
+            .and_then(|s| s.command.as_ref())
+            .filter(|c| !c.trim().is_empty())
+            .cloned();
+        let child = self.children.remove(profile);
+        Ok(Some(StopRun {
+            profile: profile.into(),
+            pid: record.pid,
+            child,
+            timeout_ms: timeout_ms.unwrap_or(self.config.process.stop_timeout_ms),
+            stop_command,
+            workdir: self.paths.workdir(&profile_cfg),
+            env: profile_cfg.env,
+        }))
+    }
 
-        let timeout_ms = timeout_ms.unwrap_or(self.config.process.stop_timeout_ms);
-        let exit_code = match self.children.remove(profile) {
-            Some(mut child) => process::stop_child(&mut child, record.pid, timeout_ms).await?,
+    /// 停止阶段 2（不持引擎锁）：执行自定义 stop 命令（带登录 shell / 工具链 / profile.env）并结束进程组。
+    pub async fn stop_wait(mut run: StopRun) -> Result<Option<i32>> {
+        if let Some(stop_cmd) = &run.stop_command {
+            let mut cmd = process::shell_command(stop_cmd);
+            cmd.current_dir(&run.workdir);
+            process::apply_command_env(&mut cmd, &run.env, false);
+            let _ = cmd.status().await;
+        }
+        let exit_code = match run.child.as_mut() {
+            Some(child) => process::stop_child(child, run.pid, run.timeout_ms).await?,
             None => {
-                process::stop_group(record.pid, timeout_ms).await?;
+                process::stop_group(run.pid, run.timeout_ms).await?;
                 None
             }
         };
-        self.store.save(&records)?;
+        Ok(exit_code)
+    }
+
+    /// 停止阶段 3（持引擎锁）：从 state.json 清理记录并返回 Idle。
+    pub fn stop_end(&mut self, profile: &str, exit_code: Option<i32>) -> Result<StopOutcome> {
+        let mut records = self.store.load()?;
+        if records.remove(profile).is_some() {
+            self.store.save(&records)?;
+        }
         Ok(StopOutcome {
             state: State::Idle,
             exit_code,
         })
     }
 
+    pub fn restart_hook(&self, profile: &str) -> Result<Option<RestartHook>> {
+        let profile_cfg = self.config.profile(profile)?;
+        let cmd = profile_cfg
+            .restart
+            .as_ref()
+            .and_then(|r| r.command.as_ref())
+            .filter(|c| !c.trim().is_empty())
+            .cloned();
+        Ok(cmd.map(|command| RestartHook {
+            command,
+            workdir: self.paths.workdir(profile_cfg),
+            env: profile_cfg.env.clone(),
+        }))
+    }
+
+    pub async fn run_restart_hook(hook: RestartHook) {
+        let mut cmd = process::shell_command(&hook.command);
+        cmd.current_dir(&hook.workdir);
+        process::apply_command_env(&mut cmd, &hook.env, false);
+        let _ = cmd.status().await;
+    }
+
     pub async fn restart(&mut self, profile: &str, wait: bool) -> Result<StartOutcome> {
-        let profile_cfg = self.config.profile(profile)?.clone();
+        let hook = self.restart_hook(profile)?;
         self.stop(profile).await?;
-        if let Some(restart_cfg) = &profile_cfg.restart {
-            if let Some(restart_cmd) = &restart_cfg.command {
-                if !restart_cmd.trim().is_empty() {
-                    let mut cmd = process::shell_command(restart_cmd);
-                    cmd.current_dir(self.paths.workdir(&profile_cfg));
-                    let _ = cmd.status().await;
-                }
-            }
+        if let Some(hook) = hook {
+            Self::run_restart_hook(hook).await;
         }
         self.start(profile, wait).await
+    }
+
+    /// 推荐给并发调用方（HTTP / MCP / 托盘）：仅在短临界区持锁，等待期间释放引擎锁。
+    pub async fn start_unlocked(
+        engine: &Mutex<Self>,
+        profile: &str,
+        wait: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<StartOutcome> {
+        let begin = engine.lock().await.start_begin(profile, wait, timeout_ms)?;
+        match begin {
+            StartBegin::Done(out) => Ok(out),
+            StartBegin::Pending(mut run) => match Self::start_wait(&mut run).await {
+                Ok(outcome) => engine.lock().await.start_end(run, outcome),
+                Err(e) => {
+                    engine.lock().await.start_abort(run);
+                    Err(e)
+                }
+            },
+        }
+    }
+
+    pub async fn stop_unlocked(
+        engine: &Mutex<Self>,
+        profile: &str,
+        timeout_ms: Option<u64>,
+    ) -> Result<StopOutcome> {
+        let Some(run) = engine.lock().await.stop_begin(profile, timeout_ms)? else {
+            return Ok(StopOutcome {
+                state: State::Idle,
+                exit_code: None,
+            });
+        };
+        let exit_code = Self::stop_wait(run).await?;
+        engine.lock().await.stop_end(profile, exit_code)
+    }
+
+    pub async fn restart_unlocked(
+        engine: &Mutex<Self>,
+        profile: &str,
+        wait: bool,
+    ) -> Result<StartOutcome> {
+        let hook = engine.lock().await.restart_hook(profile)?;
+        Self::stop_unlocked(engine, profile, None).await?;
+        if let Some(hook) = hook {
+            Self::run_restart_hook(hook).await;
+        }
+        Self::start_unlocked(engine, profile, wait, None).await
+    }
+
+    pub async fn compile_unlocked(
+        engine: &Mutex<Self>,
+        profile: &str,
+        kind: CompileKind,
+        targets: &[String],
+    ) -> Result<BuildResult> {
+        let mut run = {
+            engine
+                .lock()
+                .await
+                .compile_begin(profile, kind, targets, Arc::new(Notify::new()))?
+        };
+        let output = match Self::compile_wait(&mut run).await {
+            Ok(o) => o,
+            Err(e) => {
+                engine.lock().await.compile_abort(run);
+                return Err(e);
+            }
+        };
+        engine.lock().await.compile_end(run, output)
     }
 
     pub fn clear_logs(&self, profile: &str, source: &str) -> Result<Vec<(String, u64)>> {
@@ -812,6 +1036,7 @@ fn status_from(
             env_name,
             state: State::Idle,
             pid: None,
+            started_at_ms: None,
             uptime_ms: None,
             command: base_command,
             fast_start_command,
@@ -837,6 +1062,7 @@ fn status_from(
                 env_name,
                 state,
                 pid: Some(r.pid),
+                started_at_ms: alive.then_some(r.started_at_ms),
                 uptime_ms: alive.then(|| now_ms().saturating_sub(r.started_at_ms)),
                 command: Some(r.command.clone()),
                 fast_start_command,
@@ -951,5 +1177,48 @@ ready_timeout_ms = 5000
         );
         assert!(run2.lines.iter().any(|l| l.text.contains("second-run")));
         engine.stop("default").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn start_unlocked_does_not_block_sibling_status_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("lifecycle.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"
+[project]
+name = "concurrent"
+[profiles.slow.start]
+command = "sleep 0.6; echo READY; sleep 30"
+ready_pattern = "READY"
+ready_timeout_ms = 5000
+[profiles.fast.start]
+command = "sleep 30"
+"#,
+        )
+        .unwrap();
+
+        let engine = Arc::new(Mutex::new(Engine::new(&cfg_path).unwrap()));
+        let eng_bg = engine.clone();
+        let starter = tokio::spawn(async move {
+            Engine::start_unlocked(&eng_bg, "slow", true, None).await
+        });
+
+        // Give start_begin a moment to spawn and release the engine lock.
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        // Must acquire the engine lock immediately while `slow` is still waiting for READY.
+        let t0 = Instant::now();
+        let st = engine.lock().await.status("slow").unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(250),
+            "engine lock was blocked during start_wait: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(st.state, State::Starting);
+
+        let out = starter.await.unwrap().unwrap();
+        assert!(out.ready);
+        assert_eq!(out.state, State::Running);
+        Engine::stop_unlocked(&engine, "slow", None).await.unwrap();
     }
 }

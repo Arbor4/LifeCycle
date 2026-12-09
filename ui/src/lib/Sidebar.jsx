@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Icon from "./Icon.jsx";
 import Logo from "./Logo.jsx";
 import { persistTheme, setTheme, useTheme } from "./theme.js";
 import { useI18n } from "./i18n.js";
-import { STATE_LABEL, shortUptime } from "./format.js";
+import { liveUptimeMs, STATE_LABEL, shortUptime } from "./format.js";
 
 const NAV = [
   { id: "services", label: "服务列表", icon: "list", tone: "blu" },
@@ -39,6 +39,12 @@ export default function Sidebar({
     () => projects.reduce((n, p) => n + p.profiles.filter((s) => s.state === "running").length, 0),
     [projects]
   );
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    if (running === 0) return undefined;
+    const tm = setInterval(() => setNowTick(Date.now()), 5000);
+    return () => clearInterval(tm);
+  }, [running]);
   const total = useMemo(() => projects.reduce((n, p) => n + p.profiles.length, 0), [projects]);
 
   const filtered = useMemo(() => {
@@ -342,8 +348,8 @@ export default function Sidebar({
                                 >
                                   <span className="spinner !h-3 !w-3" />
                                 </span>
-                              ) : s.state === "running" && s.uptime_ms != null ? (
-                                shortUptime(s.uptime_ms) || "0s"
+                              ) : s.state === "running" && liveUptimeMs(s, nowTick) != null ? (
+                                shortUptime(liveUptimeMs(s, nowTick)) || "0s"
                               ) : s.state === "idle" ? (
                                 ""
                               ) : (

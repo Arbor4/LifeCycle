@@ -46,7 +46,7 @@ export default function CommandPalette({
             kind: "service",
             title,
             subtitle: t("跳转至该服务详情与日志"),
-            icon: "box",
+            icon: "server",
             state: s.state,
             action: () => {
               onSelectService(p.project, s.profile);

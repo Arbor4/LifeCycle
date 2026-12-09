@@ -23,6 +23,12 @@ export function shortUptime(ms) {
   return Math.floor(s / 86400) + "d";
 }
 
+export function liveUptimeMs(status, nowMs = Date.now()) {
+  if (!status || (status.state !== "running" && status.state !== "starting")) return null;
+  if (status.started_at_ms != null) return Math.max(0, nowMs - status.started_at_ms);
+  return status.uptime_ms ?? null;
+}
+
 export function formatDuration(ms) {
   if (ms == null || Number.isNaN(ms)) return "—";
   if (ms < 1000) return `${Math.round(ms)}ms`;

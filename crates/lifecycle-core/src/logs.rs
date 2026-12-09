@@ -57,6 +57,15 @@ impl RingBuffer {
     }
 }
 
+/// Upper bound for a single log read to protect against multi-hundred-MB log files.
+const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_bytes_bounded(file: &mut std::fs::File, max_bytes: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(max_bytes).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Logs live in files written directly by child processes; the hub only reads.
 #[derive(Debug, Clone)]
 pub struct LogHub {
@@ -93,34 +102,28 @@ impl LogHub {
             Err(e) => return Err(e.into()),
         };
         let len = file.metadata()?.len();
-        // Unfiltered tail only needs the end of the file; avoid reading megabytes.
-        let (base, content) = match filter {
-            None => {
-                let window = (lines as u64).saturating_mul(256).min(len);
-                let start = len - window;
-                file.seek(SeekFrom::Start(start))?;
-                let mut buf = String::new();
-                file.read_to_string(&mut buf)?;
-                let mut base = start;
-                if start > 0 {
-                    if let Some(i) = buf.find('\n') {
-                        base += i as u64 + 1;
-                        buf = buf[i + 1..].to_string();
-                    }
-                }
-                (base, buf)
-            }
-            Some(_) => {
-                let mut buf = String::new();
-                file.read_to_string(&mut buf)?;
-                (0, buf)
-            }
+        // Bound read window and decode UTF-8 lossily so seeking mid-character (e.g. CJK)
+        // or reading huge log files never fails or OOMs.
+        let window = match filter {
+            None => (lines as u64).saturating_mul(256).min(MAX_READ_BYTES).min(len),
+            Some(_) => MAX_READ_BYTES.min(len),
         };
-        let mut all = split_lines(&content, base);
+        let start = len - window;
+        file.seek(SeekFrom::Start(start))?;
+        let raw = read_bytes_bounded(&mut file, window)?;
+        let (base, slice) = if start > 0 {
+            match raw.iter().position(|&b| b == b'\n') {
+                Some(i) => (start + i as u64 + 1, &raw[i + 1..]),
+                None => (start, &raw[..]),
+            }
+        } else {
+            (0, &raw[..])
+        };
+        let mut all = split_lines_bytes(slice, base);
         if let Some(re) = filter {
             all.retain(|l| re.is_match(&l.text));
         }
-        let next_cursor = all.last().map(|l| l.cursor).unwrap_or(0);
+        let next_cursor = all.last().map(|l| l.cursor).unwrap_or(len);
         let start = all.len().saturating_sub(lines);
         Ok(LogPage {
             lines: all.split_off(start),
@@ -177,10 +180,9 @@ impl LogHub {
             });
         }
         file.seek(SeekFrom::Start(cursor))?;
-        let mut buf = String::new();
-        file.read_to_string(&mut buf)?;
-        let complete_end = buf.rfind('\n').map(|i| i + 1).unwrap_or(0);
-        let mut lines = split_lines(&buf[..complete_end], cursor);
+        let raw = read_bytes_bounded(&mut file, MAX_READ_BYTES)?;
+        let complete_end = raw.iter().rposition(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0);
+        let mut lines = split_lines_bytes(&raw[..complete_end], cursor);
         if let Some(re) = filter {
             lines.retain(|l| re.is_match(&l.text));
         }
@@ -196,14 +198,20 @@ pub fn compile_filter(filter: Option<&str>) -> Result<Option<Regex>> {
     Ok(filter.map(Regex::new).transpose()?)
 }
 
-fn split_lines(content: &str, base: u64) -> Vec<LogLine> {
+fn split_lines_bytes(content: &[u8], base: u64) -> Vec<LogLine> {
     let mut lines = Vec::new();
     let mut offset = base;
-    for line in content.split_inclusive('\n') {
-        offset += line.len() as u64;
+    for chunk in content.split_inclusive(|&b| b == b'\n') {
+        offset += chunk.len() as u64;
+        let trimmed = chunk
+            .strip_suffix(b"\n")
+            .unwrap_or(chunk);
+        let trimmed = trimmed
+            .strip_suffix(b"\r")
+            .unwrap_or(trimmed);
         lines.push(LogLine {
             cursor: offset,
-            text: line.trim_end_matches(['\n', '\r']).to_string(),
+            text: String::from_utf8_lossy(trimmed).into_owned(),
         });
     }
     lines
@@ -398,5 +406,25 @@ mod tests {
         let ep2 = hub.epoch("default", "run");
         assert!(ep2 > ep1);
         assert!(hub.tail("default", "run", 10, None).unwrap().lines.is_empty());
+    }
+
+    #[test]
+    fn tail_handles_cjk_multibyte_seek_boundary_and_invalid_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = LogHub::new(dir.path());
+        // Create > 512 bytes of 3-byte UTF-8 Chinese lines + raw non-UTF-8 bytes so
+        // seeking `len - window` lands mid-character.
+        let mut bytes = Vec::new();
+        for i in 0..40 {
+            bytes.extend_from_slice(format!("启动日志第{i:02}行：服务正在初始化配置中心\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"raw-\xff\xfe-line\n");
+        std::fs::write(hub.path("default", "run"), &bytes).unwrap();
+
+        let page = hub.tail("default", "run", 2, None).unwrap();
+        assert_eq!(page.lines.len(), 2);
+        assert!(page.lines[0].text.contains("启动日志第39行"));
+        assert!(page.lines[1].text.contains("raw-"));
+        assert_eq!(page.next_cursor, bytes.len() as u64);
     }
 }

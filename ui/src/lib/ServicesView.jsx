@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, profilePath } from "./api.js";
 import { pushToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
-import { formatDuration, STATE_LABEL, uptime } from "./format.js";
+import { formatDuration, liveUptimeMs, STATE_LABEL, uptime } from "./format.js";
 import { useI18n } from "./i18n.js";
 import Icon from "./Icon.jsx";
 import Checkbox from "./Checkbox.jsx";
@@ -134,7 +134,7 @@ export default function ServicesView({
       let d = 0;
       if (sort.key === "name") d = a.key.localeCompare(b.key);
       else if (sort.key === "state") d = (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9);
-      else if (sort.key === "uptime") d = (a.uptime_ms ?? -1) - (b.uptime_ms ?? -1);
+      else if (sort.key === "uptime") d = (liveUptimeMs(a, now) ?? -1) - (liveUptimeMs(b, now) ?? -1);
       else if (sort.key === "build") d = (a.last_build?.finished_at_ms ?? 0) - (b.last_build?.finished_at_ms ?? 0);
       else if (sort.key === "port") d = (a.port ?? 0) - (b.port ?? 0);
       return d * dir || a.key.localeCompare(b.key);
@@ -629,7 +629,7 @@ export default function ServicesView({
                         </span>
                       </td>
                       <td className="mono hidden text-xs text-[var(--mut)] lg:table-cell">{r.pid ?? "—"}</td>
-                      <td className="mono hidden text-xs text-[var(--mut)] md:table-cell">{uptime(r.uptime_ms)}</td>
+                      <td className="mono hidden text-xs text-[var(--mut)] md:table-cell">{uptime(liveUptimeMs(r, now))}</td>
                       <td className="mono hidden text-xs text-[var(--txt)] sm:table-cell">
                         {r.port ? (
                           r.state === "running" ? (

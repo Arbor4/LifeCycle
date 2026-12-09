@@ -82,25 +82,8 @@ pub fn spawn(
 
     let mut cmd = shell_command(&profile.start.command);
     cmd.current_dir(paths.workdir(profile));
-    // GUI（Finder/launchd）启动时 PATH 极简，补上常见工具链，否则 npm/cargo 找不到。
-    #[cfg(unix)]
-    cmd.env("PATH", toolchain_path());
-    if force_color {
-        // 管道不是 TTY，多数工具会关掉颜色；显式要求保留 ANSI。
-        for (k, v) in [
-            ("FORCE_COLOR", "1"),
-            ("CLICOLOR_FORCE", "1"),
-            ("CARGO_TERM_COLOR", "always"),
-            ("SPRING_OUTPUT_ANSI_ENABLED", "always"),
-        ] {
-            cmd.env(k, v);
-        }
-        if std::env::var("TERM").is_err() {
-            cmd.env("TERM", "xterm-256color");
-        }
-    }
-    cmd.envs(&profile.env)
-        .stdin(std::process::Stdio::null())
+    apply_command_env(&mut cmd, &profile.env, force_color);
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(out))
         .stderr(std::process::Stdio::from(err))
         .kill_on_drop(false);
@@ -131,17 +114,122 @@ pub fn shell_command(command: &str) -> Command {
     cmd
 }
 
+/// Apply login-shell env (cached once on Unix), enriched toolchain PATH, optional ANSI
+/// color hints, and explicit per-profile env overrides (highest precedence).
+pub fn apply_command_env(
+    cmd: &mut Command,
+    profile_env: &BTreeMap<String, String>,
+    force_color: bool,
+) {
+    #[cfg(unix)]
+    {
+        for (k, v) in login_shell_env() {
+            // Skip volatile shell-session vars; keep JAVA_HOME, GOPATH, NODE_*, etc.
+            if matches!(k.as_str(), "_" | "SHLVL" | "PWD" | "OLDPWD" | "PATH") {
+                continue;
+            }
+            if std::env::var_os(k).is_none() {
+                cmd.env(k, v);
+            }
+        }
+        cmd.env("PATH", toolchain_path());
+    }
+    if force_color {
+        // 管道不是 TTY，多数工具会关掉颜色；显式要求保留 ANSI。
+        for (k, v) in [
+            ("FORCE_COLOR", "1"),
+            ("CLICOLOR_FORCE", "1"),
+            ("CARGO_TERM_COLOR", "always"),
+            ("SPRING_OUTPUT_ANSI_ENABLED", "always"),
+        ] {
+            cmd.env(k, v);
+        }
+        if std::env::var("TERM").is_err() {
+            cmd.env("TERM", "xterm-256color");
+        }
+    }
+    // User-configured profile.env always wins (including custom PATH / JAVA_HOME).
+    cmd.envs(profile_env);
+}
+
+/// Probe the user's login shell environment once (cached) so GUI-launched apps on macOS
+/// inherit JAVA_HOME, GOPATH, SDKMAN, pyenv, nvm, etc. Safe fast fallback if shell hangs.
+#[cfg(unix)]
+pub fn login_shell_env() -> &'static BTreeMap<String, String> {
+    use std::sync::OnceLock;
+    static ENV: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "/bin/zsh".into());
+        let mut child = match std::process::Command::new(&shell)
+            .args(["-lc", "env -0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => return BTreeMap::new(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let exited = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        };
+        if !exited {
+            return BTreeMap::new();
+        }
+        let mut buf = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
+        }
+        let mut map = BTreeMap::new();
+        for entry in buf.split(|b| *b == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            if let Ok(s) = std::str::from_utf8(entry) {
+                if let Some((k, v)) = s.split_once('=') {
+                    if !k.is_empty() {
+                        map.insert(k.to_string(), v.to_string());
+                    }
+                }
+            }
+        }
+        map
+    })
+}
+
 /// Prepend well-known user toolchain dirs to PATH so services started from a
-/// GUI-launched manager still find node / npm / cargo / mvn.
+/// GUI-launched manager still find node / npm / cargo / mvn / go / java / python.
 #[cfg(unix)]
 pub fn toolchain_path() -> String {
-    use std::path::PathBuf;
+    use std::collections::HashSet;
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         let home = PathBuf::from(home);
         dirs.push(home.join(".cargo/bin"));
         dirs.push(home.join(".volta/bin"));
+        dirs.push(home.join(".bun/bin"));
+        dirs.push(home.join("go/bin"));
         dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".local/share/mise/shims"));
+        dirs.push(home.join(".asdf/shims"));
+        dirs.push(home.join(".pyenv/shims"));
+        dirs.push(home.join(".sdkman/candidates/java/current/bin"));
+        dirs.push(home.join(".sdkman/candidates/maven/current/bin"));
+        dirs.push(home.join(".sdkman/candidates/gradle/current/bin"));
         if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
             let mut versions: Vec<PathBuf> = entries
                 .flatten()
@@ -166,13 +254,31 @@ pub fn toolchain_path() -> String {
         }
     }
     dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/opt/homebrew/sbin"));
     dirs.push(PathBuf::from("/usr/local/bin"));
-    let mut parts: Vec<String> = dirs
-        .iter()
-        .filter(|d| d.is_dir())
-        .map(|d| d.to_string_lossy().into_owned())
-        .collect();
-    parts.push(std::env::var("PATH").unwrap_or_default());
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut parts: Vec<String> = Vec::new();
+    let mut push_unique = |p: String| {
+        if !p.is_empty() && seen.insert(p.clone()) {
+            parts.push(p);
+        }
+    };
+    for d in &dirs {
+        if d.is_dir() {
+            push_unique(d.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(shell_path) = login_shell_env().get("PATH") {
+        for seg in shell_path.split(':') {
+            push_unique(seg.to_string());
+        }
+    }
+    if let Ok(cur) = std::env::var("PATH") {
+        for seg in cur.split(':') {
+            push_unique(seg.to_string());
+        }
+    }
     parts.join(":")
 }
 

@@ -1010,10 +1010,13 @@ async fn start_profile(
     let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
     traced(&state, "start_project", json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "wait": body.wait, "timeout_ms": body.timeout_ms}), async {
         let engine = state.ws.engine(&project)?;
-        let mut guard = engine.lock().await;
-        let outcome = guard
-            .start_with_timeout(&profile, body.wait, body.timeout_ms)
-            .await?;
+        let outcome = lifecycle_core::engine::Engine::start_unlocked(
+            &engine,
+            &profile,
+            body.wait,
+            body.timeout_ms,
+        )
+        .await?;
         Ok(outcome)
     })
     .await
@@ -1041,8 +1044,8 @@ async fn stop_profile(
     let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
     traced(&state, "stop_project", json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "timeout_ms": timeout}), async {
         let engine = state.ws.engine(&project)?;
-        let mut guard = engine.lock().await;
-        let outcome = guard.stop_with_timeout(&profile, timeout).await?;
+        let outcome =
+            lifecycle_core::engine::Engine::stop_unlocked(&engine, &profile, timeout).await?;
         Ok(outcome)
     })
     .await
@@ -1068,9 +1071,14 @@ async fn restart_profile(
     let (service, env_name) = profile_display_meta(&state, &project, &profile).await;
     traced(&state, "restart_project", json!({"project": project, "service": service, "env_name": env_name, "profile": profile, "recompile": body.recompile, "wait": body.wait}), async {
         let engine = state.ws.engine(&project)?;
-        let mut guard = engine.lock().await;
         if body.recompile {
-            let result = guard.compile(&profile, CompileKind::Quick, &[]).await?;
+            let result = lifecycle_core::engine::Engine::compile_unlocked(
+                &engine,
+                &profile,
+                CompileKind::Quick,
+                &[],
+            )
+            .await?;
             if !result.success {
                 return Err(Error::BuildFailed(format!(
                     "{} compile errors",
@@ -1078,7 +1086,8 @@ async fn restart_profile(
                 )));
             }
         }
-        let outcome = guard.restart(&profile, body.wait).await?;
+        let outcome =
+            lifecycle_core::engine::Engine::restart_unlocked(&engine, &profile, body.wait).await?;
         Ok(outcome)
     })
     .await
@@ -1347,24 +1356,39 @@ async fn events_stream(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let ws = state.ws.clone();
     let stream = async_stream::stream! {
-        let mut last = String::new();
+        let mut last_fp = String::new();
         loop {
             let mut snapshot = Vec::new();
+            let mut fp_snapshot = Vec::new();
             for name in ws.names() {
                 if let Ok(engine) = ws.engine(&name) {
                     let mut guard = engine.lock().await;
                     if let Ok(statuses) = guard.list() {
+                        let path = guard.config_path().to_path_buf();
+                        let root = guard.project_root().to_path_buf();
+                        let mut stable_statuses = statuses.clone();
+                        for s in &mut stable_statuses {
+                            s.uptime_ms = None;
+                        }
+                        fp_snapshot.push(json!({
+                            "project": name,
+                            "path": path,
+                            "root": root,
+                            "profiles": stable_statuses
+                        }));
                         snapshot.push(json!({
                             "project": name,
-                            "path": guard.config_path(),
+                            "path": path,
+                            "root": root,
                             "profiles": statuses
                         }));
                     }
                 }
             }
-            let serialized = serde_json::to_string(&snapshot).unwrap_or_default();
-            if serialized != last {
-                last = serialized.clone();
+            let fp = serde_json::to_string(&fp_snapshot).unwrap_or_default();
+            if fp != last_fp {
+                last_fp = fp;
+                let serialized = serde_json::to_string(&snapshot).unwrap_or_default();
                 yield Ok(Event::default().event("status").data(serialized));
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1781,17 +1805,16 @@ async fn run_group(
                     }
                 }
             };
-            let mut guard = engine.lock().await;
             let result = match op {
-                "start" => guard.start(&profile, wait).await.map(|o| (o.state, Some(o.pid))),
-                "stop" => guard.stop(&profile).await.map(|o| (o.state, None)),
-                _ => {
-                    let stopped = guard.stop(&profile).await;
-                    match stopped {
-                        Ok(_) => guard.start(&profile, wait).await.map(|o| (o.state, Some(o.pid))),
-                        Err(e) => Err(e),
-                    }
-                }
+                "start" => lifecycle_core::engine::Engine::start_unlocked(&engine, &profile, wait, None)
+                    .await
+                    .map(|o| (o.state, Some(o.pid))),
+                "stop" => lifecycle_core::engine::Engine::stop_unlocked(&engine, &profile, None)
+                    .await
+                    .map(|o| (o.state, None)),
+                _ => lifecycle_core::engine::Engine::restart_unlocked(&engine, &profile, wait)
+                    .await
+                    .map(|o| (o.state, Some(o.pid))),
             };
             match result {
                 Ok((state, pid)) => MemberResult {

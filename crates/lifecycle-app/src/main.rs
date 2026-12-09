@@ -269,71 +269,50 @@ fn main() {
                                 profile,
                                 wait,
                             } => match ws_run.engine(&project) {
-                                Ok(eng) => eng
-                                    .lock()
-                                    .await
-                                    .start(&profile, wait)
-                                    .await
-                                    .map(|_| ())
-                                    .map_err(|e| format!("{project}/{profile} 启动失败：{e}")),
+                                Ok(eng) => lifecycle_core::engine::Engine::start_unlocked(
+                                    &eng, &profile, wait, None,
+                                )
+                                .await
+                                .map(|_| ())
+                                .map_err(|e| format!("{project}/{profile} 启动失败：{e}")),
                                 Err(e) => Err(e.to_string()),
                             },
                             TrayAction::Stop { project, profile } => match ws_run.engine(&project) {
-                                Ok(eng) => eng
-                                    .lock()
-                                    .await
-                                    .stop(&profile)
-                                    .await
-                                    .map(|_| ())
-                                    .map_err(|e| format!("{project}/{profile} 停止失败：{e}")),
+                                Ok(eng) => lifecycle_core::engine::Engine::stop_unlocked(
+                                    &eng, &profile, None,
+                                )
+                                .await
+                                .map(|_| ())
+                                .map_err(|e| format!("{project}/{profile} 停止失败：{e}")),
                                 Err(e) => Err(e.to_string()),
                             },
                             TrayAction::Restart { project, profile } => {
                                 match ws_run.engine(&project) {
-                                    Ok(eng) => eng
-                                        .lock()
-                                        .await
-                                        .restart(&profile, true)
-                                        .await
-                                        .map(|_| ())
-                                        .map_err(|e| format!("{project}/{profile} 重启失败：{e}")),
+                                    Ok(eng) => lifecycle_core::engine::Engine::restart_unlocked(
+                                        &eng, &profile, true,
+                                    )
+                                    .await
+                                    .map(|_| ())
+                                    .map_err(|e| format!("{project}/{profile} 重启失败：{e}")),
                                     Err(e) => Err(e.to_string()),
                                 }
                             }
                             TrayAction::CompileQuick { project, profile } => {
                                 match ws_run.engine(&project) {
                                     Ok(eng) => {
-                                        let run = {
-                                            eng.lock().await.compile_begin(
-                                                &profile,
-                                                CompileKind::Quick,
-                                                &[],
-                                                Arc::new(tokio::sync::Notify::new()),
-                                            )
-                                        };
-                                        match run {
-                                            Ok(mut r) => {
-                                                match lifecycle_core::engine::Engine::compile_wait(
-                                                    &mut r,
-                                                )
-                                                .await
-                                                {
-                                                    Ok(out) => {
-                                                        match eng.lock().await.compile_end(r, out) {
-                                                            Ok(b) if !b.success => Err(format!(
-                                                                "{project}/{profile} 编译失败（{} 错误）",
-                                                                b.errors.len()
-                                                            )),
-                                                            Ok(_) => Ok(()),
-                                                            Err(e) => Err(e.to_string()),
-                                                        }
-                                                    }
-                                                    Err(e) => {
-                                                        eng.lock().await.compile_abort(r);
-                                                        Err(e.to_string())
-                                                    }
-                                                }
-                                            }
+                                        match lifecycle_core::engine::Engine::compile_unlocked(
+                                            &eng,
+                                            &profile,
+                                            CompileKind::Quick,
+                                            &[],
+                                        )
+                                        .await
+                                        {
+                                            Ok(b) if !b.success => Err(format!(
+                                                "{project}/{profile} 编译失败（{} 错误）",
+                                                b.errors.len()
+                                            )),
+                                            Ok(_) => Ok(()),
                                             Err(e) => Err(e.to_string()),
                                         }
                                     }
@@ -343,11 +322,16 @@ fn main() {
                             TrayAction::StopAll => {
                                 for name in ws_run.names() {
                                     let Ok(eng) = ws_run.engine(&name) else { continue };
-                                    let mut guard = eng.lock().await;
-                                    let Ok(list) = guard.list() else { continue };
+                                    let list = {
+                                        let Ok(list) = eng.lock().await.list() else { continue };
+                                        list
+                                    };
                                     for s in list {
                                         if matches!(s.state, State::Running | State::Starting) {
-                                            let _ = guard.stop(&s.profile).await;
+                                            let _ = lifecycle_core::engine::Engine::stop_unlocked(
+                                                &eng, &s.profile, None,
+                                            )
+                                            .await;
                                         }
                                     }
                                 }

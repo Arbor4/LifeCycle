@@ -539,10 +539,13 @@ impl LifeCycleServer {
             let project = self.ws.core.resolve_project(&req.project)?;
             self.check_expose("start_project")?;
             let engine = self.ws.core.engine(&project)?;
-            let mut guard = engine.lock().await;
-            let outcome = guard
-                .start_with_timeout(&req.profile, req.wait_for_ready, req.timeout_ms)
-                .await?;
+            let outcome = lifecycle_core::engine::Engine::start_unlocked(
+                &engine,
+                &req.profile,
+                req.wait_for_ready,
+                req.timeout_ms,
+            )
+            .await?;
             Ok(serde_json::to_value(outcome)?)
         })
         .await
@@ -563,8 +566,9 @@ impl LifeCycleServer {
             } else {
                 req.timeout_ms
             };
-            let mut guard = engine.lock().await;
-            let outcome = guard.stop_with_timeout(&req.profile, timeout).await?;
+            let outcome =
+                lifecycle_core::engine::Engine::stop_unlocked(&engine, &req.profile, timeout)
+                    .await?;
             Ok(serde_json::to_value(outcome)?)
         })
         .await
@@ -580,9 +584,14 @@ impl LifeCycleServer {
             let project = self.ws.core.resolve_project(&req.project)?;
             self.check_expose("restart_project")?;
             let engine = self.ws.core.engine(&project)?;
-            let mut guard = engine.lock().await;
             if req.recompile {
-                let result = guard.compile(&req.profile, CompileKind::Quick, &[]).await?;
+                let result = lifecycle_core::engine::Engine::compile_unlocked(
+                    &engine,
+                    &req.profile,
+                    CompileKind::Quick,
+                    &[],
+                )
+                .await?;
                 if !result.success {
                     return Err(Error::BuildFailed(format!(
                         "{} errors; first: {}",
@@ -595,8 +604,12 @@ impl LifeCycleServer {
                     )));
                 }
             }
-            guard.stop(&req.profile).await?;
-            let outcome = guard.start(&req.profile, req.wait_for_ready).await?;
+            let outcome = lifecycle_core::engine::Engine::restart_unlocked(
+                &engine,
+                &req.profile,
+                req.wait_for_ready,
+            )
+            .await?;
             Ok(serde_json::to_value(outcome)?)
         })
         .await
@@ -1076,20 +1089,25 @@ impl LifeCycleServer {
         for m in &group.members {
             let outcome: lifecycle_core::Result<String> = async {
                 let engine = self.ws.core.engine(&m.project)?;
-                let mut guard = engine.lock().await;
                 match op {
                     "start" => Ok(format!(
                         "{:?}",
-                        guard.start_with_timeout(&m.profile, wait, None).await?.state
+                        lifecycle_core::engine::Engine::start_unlocked(&engine, &m.profile, wait, None)
+                            .await?
+                            .state
                     )),
                     "stop" => Ok(format!(
                         "{:?}",
-                        guard.stop_with_timeout(&m.profile, None).await?.state
+                        lifecycle_core::engine::Engine::stop_unlocked(&engine, &m.profile, None)
+                            .await?
+                            .state
                     )),
-                    _ => {
-                        guard.stop(&m.profile).await?;
-                        Ok(format!("{:?}", guard.start(&m.profile, wait).await?.state))
-                    }
+                    _ => Ok(format!(
+                        "{:?}",
+                        lifecycle_core::engine::Engine::restart_unlocked(&engine, &m.profile, wait)
+                            .await?
+                            .state
+                    )),
                 }
             }
             .await;

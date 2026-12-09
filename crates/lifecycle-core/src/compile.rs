@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -210,31 +210,16 @@ pub fn spawn_compile(
     command: &str,
     workdir: &Path,
     env: &BTreeMap<String, String>,
+    force_color: bool,
 ) -> Result<(Child, u32)> {
-    #[cfg(unix)]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("sh");
-        c.arg("-c").arg(command);
-        c
-    };
-    #[cfg(not(unix))]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(command);
-        c
-    };
-    cmd.current_dir(workdir)
-        .envs(env)
-        .stdin(std::process::Stdio::null())
+    let mut cmd = crate::process::shell_command(command);
+    cmd.current_dir(workdir);
+    crate::process::apply_command_env(&mut cmd, env, force_color);
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(false);
     // 独立进程组：取消时 kill(-pid) 才能覆盖 sh 及其 cargo/npm 子孙进程
-    #[cfg(unix)]
-    cmd.process_group(0);
-    // 与 process::spawn 一致：GUI 启动时 PATH 极简，编译命令同样需要工具链补全
-    #[cfg(unix)]
-    cmd.env("PATH", crate::process::toolchain_path());
     #[cfg(unix)]
     cmd.process_group(0);
     let child = cmd
@@ -387,7 +372,8 @@ fn tail_lines(text: &str, n: usize) -> String {
 }
 
 fn extract_artifacts(output: &str) -> Vec<String> {
-    let re = Regex::new(r"Building (?:jar|war): (\S+)").unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"Building (?:jar|war): (\S+)").unwrap());
     re.captures_iter(output)
         .map(|c| c[1].to_string())
         .collect()
@@ -422,10 +408,13 @@ fn push(diags: &mut Vec<Diagnostic>, file: &str, line: &str, col: &str, msg: &st
 }
 
 fn parse_maven(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<Diagnostic>) {
-    let re = Regex::new(
-        r"^\[(ERROR|WARNING)\]\s+(?P<file>[^\s:]+):\[(?P<line>\d+),(?P<col>\d+)\]\s*(?P<msg>.*)$",
-    )
-    .unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"^\[(ERROR|WARNING)\]\s+(?P<file>[^\s:]+):\[(?P<line>\d+),(?P<col>\d+)\]\s*(?P<msg>.*)$",
+        )
+        .unwrap()
+    });
     for line in output.lines() {
         if let Some(c) = re.captures(line) {
             let level = if &c[1] == "ERROR" { "error" } else { "warning" };
@@ -436,10 +425,13 @@ fn parse_maven(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<Di
 }
 
 fn parse_gradle(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<Diagnostic>) {
-    let re = Regex::new(
-        r"^(?P<level>e|w):\s+(?:file://)?(?P<file>[^\s:]+):(?P<line>\d+):(?P<col>\d+)\s*(?P<msg>.*)$",
-    )
-    .unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"^(?P<level>e|w):\s+(?:file://)?(?P<file>[^\s:]+):(?P<line>\d+):(?P<col>\d+)\s*(?P<msg>.*)$",
+        )
+        .unwrap()
+    });
     for line in output.lines() {
         if let Some(c) = re.captures(line) {
             let level = if &c["level"] == "e" { "error" } else { "warning" };
@@ -450,10 +442,13 @@ fn parse_gradle(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<D
 }
 
 fn parse_typescript(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<Diagnostic>) {
-    let re = Regex::new(
-        r"^(?P<file>[^\s(]+)\((?P<line>\d+),(?P<col>\d+)\):\s*(?P<level>error|warning)\s+TS\d+:\s*(?P<msg>.*)$",
-    )
-    .unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"^(?P<file>[^\s(]+)\((?P<line>\d+),(?P<col>\d+)\):\s*(?P<level>error|warning)\s+TS\d+:\s*(?P<msg>.*)$",
+        )
+        .unwrap()
+    });
     for line in output.lines() {
         if let Some(c) = re.captures(line) {
             let level = &c["level"];
@@ -464,8 +459,13 @@ fn parse_typescript(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut V
 }
 
 fn parse_cargo(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<Diagnostic>) {
-    let header = Regex::new(r"^(?P<level>error|warning)(?:\[[A-Z0-9]+\])?:\s*(?P<msg>.*)$").unwrap();
-    let loc = Regex::new(r"^\s*-->\s+(?P<file>[^\s:]+):(?P<line>\d+):(?P<col>\d+)").unwrap();
+    static HEADER: OnceLock<Regex> = OnceLock::new();
+    static LOC: OnceLock<Regex> = OnceLock::new();
+    let header = HEADER.get_or_init(|| {
+        Regex::new(r"^(?P<level>error|warning)(?:\[[A-Z0-9]+\])?:\s*(?P<msg>.*)$").unwrap()
+    });
+    let loc = LOC
+        .get_or_init(|| Regex::new(r"^\s*-->\s+(?P<file>[^\s:]+):(?P<line>\d+):(?P<col>\d+)").unwrap());
     let mut pending: Option<(String, String)> = None;
     for line in output.lines() {
         if let Some(c) = header.captures(line) {
@@ -480,10 +480,10 @@ fn parse_cargo(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<Di
 }
 
 fn parse_generic(output: &str, errors: &mut Vec<Diagnostic>, warnings: &mut Vec<Diagnostic>) {
-    let re = Regex::new(
-        r"(?P<file>[^\s:]+):(?P<line>\d+):(?P<col>\d+):\s*(?P<msg>.+)$",
-    )
-    .unwrap();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?P<file>[^\s:]+):(?P<line>\d+):(?P<col>\d+):\s*(?P<msg>.+)$").unwrap()
+    });
     for line in output.lines() {
         if let Some(c) = re.captures(line) {
             let lower = line.to_lowercase();

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
 import { pushToast } from "./toast.js";
-import { formatDuration, formatElapsed, STATE_LABEL, uptime } from "./format.js";
+import { formatDuration, formatElapsed, liveUptimeMs, STATE_LABEL, uptime } from "./format.js";
 import { useI18n } from "./i18n.js";
 import Icon from "./Icon.jsx";
 import Modal from "./Modal.jsx";
@@ -214,7 +214,7 @@ export default function StatusCard({ status, project, profiles = [], onRefresh, 
           PID <span className="mono text-[var(--txt)]">{status.pid ?? "—"}</span>
         </span>
         <span>
-          {t("运行时长")} <span className="mono text-[var(--txt)]">{uptime(status.uptime_ms)}</span>
+          {t("运行时长")} <span className="mono text-[var(--txt)]">{uptime(liveUptimeMs(status, now))}</span>
         </span>
         <span>
           {t("端口")}{" "}
