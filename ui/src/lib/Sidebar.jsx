@@ -264,9 +264,9 @@ export default function Sidebar({
               return (
                 <div key={p.project} className="rounded-lg">
                   <div
-                    className={`group relative flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 transition-colors ${
+                    className={`group relative flex h-9 cursor-pointer items-center justify-between rounded-lg px-2.5 transition-colors ${
                       isProjectActive
-                        ? "bg-[var(--blu-soft)] font-semibold text-[var(--blu)]"
+                        ? "bg-[var(--blu-soft)] text-[var(--blu)]"
                         : "text-[var(--txt)] hover:bg-[var(--bg2)]"
                     }`}
                     onClick={() => handleProjectClick(p.project)}
@@ -347,11 +347,11 @@ export default function Sidebar({
                         return (
                           <div
                             key={s.profile}
-                            className={`group/item relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors ${
+                            className={`group/item relative flex h-9 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors ${
                               isPrimary
-                                ? "bg-[var(--blu-soft)] font-semibold text-[var(--txt)]"
+                                ? "bg-[var(--blu-soft)] text-[var(--txt)]"
                                 : isSecondary
-                                  ? "bg-[var(--bg2)] font-medium text-[var(--txt)]"
+                                  ? "bg-[var(--bg2)] text-[var(--txt)]"
                                   : "text-[var(--mut)] hover:bg-[var(--bg2)] hover:text-[var(--txt)]"
                             }`}
                             onClick={() => onSelect(p.project, s.profile)}
@@ -362,7 +362,9 @@ export default function Sidebar({
 
                             {env && (
                               <span
-                                className="mono flex-none rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase leading-3 group-hover/item:hidden"
+                                className={`mono flex-none rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase leading-3 transition-opacity ${
+                                  onSplitSelect ? "group-hover/item:opacity-0" : ""
+                                }`}
                                 style={{
                                   color: `var(--${envTone})`,
                                   backgroundColor: `color-mix(in oklab, var(--${envTone}) 14%, transparent)`,
@@ -372,7 +374,11 @@ export default function Sidebar({
                               </span>
                             )}
 
-                            <span className="mono flex-none text-[11px] text-[var(--dim)] group-hover/item:hidden">
+                            <span
+                              className={`mono flex-none text-[11px] text-[var(--dim)] transition-opacity ${
+                                onSplitSelect ? "group-hover/item:opacity-0" : ""
+                              }`}
+                            >
                               {s.compiling ? (
                                 <span className="spinner !h-3 !w-3 text-[var(--blu)]" />
                               ) : s.state === "running" && liveUptimeMs(s, nowTick) != null ? (
@@ -386,11 +392,11 @@ export default function Sidebar({
                               )}
                             </span>
 
-                            {/* 悬停操作：一键在右侧分屏打开对比日志 */}
+                            {/* 悬停操作：绝对定位叠在右侧，完全不改变文档流尺寸、零抖动 */}
                             {onSplitSelect && (
                               <button
                                 type="button"
-                                className="hidden h-6 w-6 flex-none items-center justify-center rounded bg-[var(--bg3)] text-[var(--mut)] transition-colors hover:text-[var(--blu)] group-hover/item:flex"
+                                className="pointer-events-none absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md bg-[var(--bg3)] text-[var(--mut)] opacity-0 transition-opacity hover:text-[var(--blu)] group-hover/item:pointer-events-auto group-hover/item:opacity-100"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSplitSelect(p.project, s.profile);
