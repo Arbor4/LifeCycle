@@ -1,105 +1,105 @@
 @import "tailwindcss";
 
-/* ── 暗色（默认）───────────────────────────────────────────── */
+/* ── 暗色（默认 · JetBrains New UI / Fleet 驾驶舱）────────────── */
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg0: #0a0e13;
-  --bg1: #10161d;
-  --bg2: #161e27;
-  --bg3: #1d2733;
-  --well: #070b10;
-  --line: #243040;
-  --line2: #2e3d4f;
-  --line3: #3a4b60;
-  --txt: #dfe7ef;
-  --mut: #8494a7;
-  --dim: #5a6a7e;
+  --bg0: #15171c;
+  --bg1: #1c1f26;
+  --bg2: #232731;
+  --bg3: #2b303d;
+  --well: #101217;
+  --line: #2a2f3b;
+  --line2: #343b4a;
+  --line3: #434c5e;
+  --txt: #e6eaf2;
+  --mut: #9ba5b8;
+  --dim: #667085;
 
-  --grn: #31d49f;
-  --amb: #ffb224;
-  --red: #ff5d55;
-  --blu: #4da3ff;
-  --cyn: #39c6e0;
-  --vio: #b18cff;
+  --grn: #49d17d;
+  --amb: #f5b942;
+  --red: #f26d6d;
+  --blu: #4c8dff;
+  --cyn: #38bdf8;
+  --vio: #b388ff;
 
   /* 按钮/实心控件用的深色阶，保证白字对比度 */
-  --acc-grn: #17966c;
-  --acc-amb: #b97b16;
-  --acc-red: #c2403a;
-  --acc-blu: #2f7fe0;
-  --acc-vio: #7a5cd6;
-  --acc-cyn: #178ba3;
+  --acc-grn: #229a57;
+  --acc-amb: #c48715;
+  --acc-red: #cc4444;
+  --acc-blu: #3374e8;
+  --acc-vio: #7f59e0;
+  --acc-cyn: #1c8ab8;
 
-  --grn-soft: rgba(49, 212, 159, 0.14);
-  --amb-soft: rgba(255, 178, 36, 0.14);
-  --red-soft: rgba(255, 93, 85, 0.13);
-  --blu-soft: rgba(77, 163, 255, 0.14);
-  --cyn-soft: rgba(57, 198, 224, 0.14);
-  --vio-soft: rgba(177, 140, 255, 0.15);
+  --grn-soft: rgba(73, 209, 125, 0.14);
+  --amb-soft: rgba(245, 185, 66, 0.14);
+  --red-soft: rgba(242, 109, 109, 0.15);
+  --blu-soft: rgba(76, 141, 255, 0.16);
+  --cyn-soft: rgba(56, 189, 248, 0.14);
+  --vio-soft: rgba(179, 136, 255, 0.15);
 
   --log-error: #ff8a80;
-  --log-warn: #ffb224;
-  --log-info: #b9c6d4;
-  --idle-dot: #3a4656;
+  --log-warn: #f5b942;
+  --log-info: #cfd6e6;
+  --idle-dot: #4b5365;
 
-  --aurora-a: rgba(77, 163, 255, 0.045);
-  --aurora-b: rgba(49, 212, 159, 0.035);
-  --grid: rgba(255, 255, 255, 0.01);
-  --scrim: rgba(4, 8, 12, 0.66);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
-  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.35);
-  --sel: rgba(77, 163, 255, 0.35);
+  --aurora-a: transparent;
+  --aurora-b: transparent;
+  --grid: transparent;
+  --scrim: rgba(8, 10, 14, 0.68);
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --sel: rgba(76, 141, 255, 0.32);
 }
 
-/* ── 亮色 ─────────────────────────────────────────────────── */
+/* ── 亮色（JetBrains Light 风格）──────────────────────────────── */
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg0: #f1f5f9;
+  --bg0: #f5f6f8;
   --bg1: #ffffff;
-  --bg2: #eef3f9;
-  --bg3: #e2eaf4;
-  --well: #f8fafc;
-  --line: #dde5ef;
-  --line2: #c6d2e1;
-  --line3: #a9b9cd;
-  --txt: #0f172a;
-  --mut: #475569;
-  --dim: #7c8ba1;
+  --bg2: #edf0f4;
+  --bg3: #e3e7ee;
+  --well: #fafbfc;
+  --line: #dfe3ea;
+  --line2: #cfd5df;
+  --line3: #b3bccb;
+  --txt: #181c24;
+  --mut: #4f5869;
+  --dim: #7b8496;
 
-  --grn: #0f9d63;
-  --amb: #b8730a;
-  --red: #d93a34;
-  --blu: #1f6feb;
+  --grn: #169853;
+  --amb: #b8740a;
+  --red: #d93f3f;
+  --blu: #2f6fe8;
   --cyn: #0e8ba8;
-  --vio: #7c4ddb;
+  --vio: #784ce0;
 
-  --acc-grn: #0f9d63;
+  --acc-grn: #169853;
   --acc-amb: #b06f08;
-  --acc-red: #d43a33;
-  --acc-blu: #1f6feb;
-  --acc-vio: #7040d4;
+  --acc-red: #d43b3b;
+  --acc-blu: #2f6fe8;
+  --acc-vio: #6e42d4;
   --acc-cyn: #0e8ba8;
 
-  --grn-soft: rgba(15, 157, 99, 0.12);
-  --amb-soft: rgba(184, 115, 10, 0.13);
-  --red-soft: rgba(217, 58, 52, 0.1);
-  --blu-soft: rgba(31, 111, 235, 0.1);
+  --grn-soft: rgba(22, 152, 83, 0.12);
+  --amb-soft: rgba(184, 116, 10, 0.13);
+  --red-soft: rgba(217, 63, 63, 0.11);
+  --blu-soft: rgba(47, 111, 232, 0.11);
   --cyn-soft: rgba(14, 139, 168, 0.12);
-  --vio-soft: rgba(124, 77, 219, 0.11);
+  --vio-soft: rgba(120, 76, 224, 0.11);
 
   --log-error: #c62828;
   --log-warn: #96620a;
-  --log-info: #33404d;
-  --idle-dot: #b6c2d1;
+  --log-info: #2d3644;
+  --idle-dot: #b4bdcc;
 
-  --aurora-a: rgba(31, 111, 235, 0.045);
-  --aurora-b: rgba(15, 157, 99, 0.04);
-  --grid: rgba(22, 32, 44, 0.014);
-  --scrim: rgba(24, 34, 46, 0.34);
-  --shadow: 0 10px 30px rgba(24, 40, 62, 0.12);
+  --aurora-a: transparent;
+  --aurora-b: transparent;
+  --grid: transparent;
+  --scrim: rgba(20, 26, 36, 0.34);
+  --shadow: 0 10px 28px rgba(20, 30, 48, 0.12);
   --shadow-sm: 0 1px 4px rgba(15, 23, 42, 0.06);
-  --sel: rgba(31, 111, 235, 0.22);
+  --sel: rgba(47, 111, 232, 0.2);
 }
 
 html,
@@ -223,6 +223,14 @@ html.theme-switching *::after {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+@keyframes tip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 @keyframes pop {

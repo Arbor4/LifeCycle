@@ -22,6 +22,7 @@ export default function LogPanel({
   initialSource = "run",
   source: controlledSource = null,
   onSourceChange = null,
+  hideSourceTabs = false,
   currentPort = null,
   onRestart = null,
   buildResult = null,
@@ -394,28 +395,30 @@ export default function LogPanel({
 
       {/* 响应式紧凑高能工具栏 */}
       <div className="flex min-h-10 flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg1)] px-2.5 py-1.5 sm:px-3">
-        {/* 左侧：日志源分段胶囊 + 级别快捷筛选徽标 */}
+        {/* 左侧：日志源分段胶囊（在驾驶舱窗格内可隐藏避免重复）+ 级别快捷筛选徽标 */}
         <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center rounded-lg border border-[var(--line)] bg-[var(--bg2)] p-0.5">
-            <button
-              type="button"
-              className={sourceBtn(source === "run")}
-              onClick={() => setSource("run")}
-              title={t("查看服务启动/运行控制台输出")}
-            >
-              <Icon name="play" size={11} className={source === "run" ? "text-[var(--grn)]" : ""} />
-              <span className="text-xs">{t("启动日志")}</span>
-            </button>
-            <button
-              type="button"
-              className={sourceBtn(source === "build")}
-              onClick={() => setSource("build")}
-              title={t("查看构建与编译输出")}
-            >
-              <Icon name="compile" size={11} className={source === "build" ? "text-[var(--vio)]" : ""} />
-              <span className="text-xs">{t("编译日志")}</span>
-            </button>
-          </div>
+          {!hideSourceTabs && (
+            <div className="flex items-center rounded-lg border border-[var(--line)] bg-[var(--bg2)] p-0.5">
+              <button
+                type="button"
+                className={sourceBtn(source === "run")}
+                onClick={() => setSource("run")}
+                title={t("查看服务启动/运行控制台输出")}
+              >
+                <Icon name="play" size={11} className={source === "run" ? "text-[var(--grn)]" : ""} />
+                <span className="text-xs">{t("启动日志")}</span>
+              </button>
+              <button
+                type="button"
+                className={sourceBtn(source === "build")}
+                onClick={() => setSource("build")}
+                title={t("查看构建与编译输出")}
+              >
+                <Icon name="compile" size={11} className={source === "build" ? "text-[var(--vio)]" : ""} />
+                <span className="text-xs">{t("编译日志")}</span>
+              </button>
+            </div>
+          )}
 
           {/* 级别筛选分段徽标 */}
           <div className="hidden sm:flex items-center rounded-md border border-[var(--line)] bg-[var(--bg2)]/60 p-0.5 text-[11px]">
